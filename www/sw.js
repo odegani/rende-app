@@ -1,5 +1,5 @@
 // Rende! — service worker (PWA offline). Mude CACHE_VERSAO a cada release para atualizar quem já instalou.
-const CACHE_VERSAO = 'rende-v2.4.7';
+const CACHE_VERSAO = 'rende-v2.4.8';
 const CASCA = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (evento) => {
@@ -18,6 +18,9 @@ self.addEventListener('fetch', (evento) => {
   const req = evento.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+
+  // Servidor da casa e IA: sempre direto na rede (nunca guardar respostas no cache)
+  if (/(^|\.)workers\.dev$/.test(url.hostname) || url.hostname === 'generativelanguage.googleapis.com' || url.pathname === '/status') return;
 
   // Páginas: tenta a rede (versão nova) e cai no cache quando estiver sem conexão
   if (req.mode === 'navigate') {
