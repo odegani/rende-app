@@ -1,8 +1,0 @@
-{
-  "appId": "com.rende.app",
-  "appName": "Rende!",
-  "webDir": "www",
-  "server": {
-    "androidScheme": "https"
-  }
-}
