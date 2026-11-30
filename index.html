@@ -236,7 +236,7 @@ const EMOJIS_MORADORES = [
     "🦊", "🐼", "🦁", "🐯", "🐸", "🐶", "🐱", "🐰", "🦄", "🐻",
     "🌟", "🍀", "🌈", "🌻", "⚽", "🎨", "🚀", "🍓", "🍕", "🎸",
 ];
-const VERSAO_APP = "2.4.9";
+const VERSAO_APP = "2.5.0";
 const LIMITE_OBJETIVOS_MES = 2;
 const TAGS_OBJETIVOS = {
     comida_verdade: {
@@ -2764,8 +2764,37 @@ function criarFavoritaDaReceita(rec) {
     const copia = JSON.parse(JSON.stringify(rec));
     return { ...copia, origemId: rec.id, salvaEm: hojeISO() };
 }
+const STOP_RECEITA = ["com", "sem", "para", "por", "uma", "uns", "umas", "aos", "das", "dos", "nas", "nos", "que", "ate"];
+function tokensReceita(texto) {
+    return normalizarNome(texto)
+        .split(" ")
+        .filter((t) => t.length >= 3 && !STOP_RECEITA.includes(t))
+        .map(radicalPalavra);
+}
+function buscarReceitaParecida(textoLivre, listaReceitas = []) {
+    const tokensTexto = [...new Set(tokensReceita(textoLivre))];
+    if (tokensTexto.length === 0)
+        return null;
+    let melhor = null;
+    (listaReceitas || []).forEach((rec) => {
+        const tokensTitulo = [...new Set(tokensReceita(rec.titulo))];
+        const tokensIngs = [...new Set((rec.ingredientes || []).flatMap((i) => tokensReceita(i.nome)))];
+        if (tokensTitulo.length === 0)
+            return;
+        const comunsTitulo = tokensTitulo.filter((t) => tokensTexto.includes(t));
+        const ratioTitulo = comunsTitulo.length / tokensTitulo.length;
+        const comunsIngs = tokensIngs.filter((t) => tokensTexto.includes(t));
+        const ratioIngs = tokensIngs.length ? comunsIngs.length / tokensIngs.length : 0;
+        const score = ratioTitulo * 0.7 + ratioIngs * 0.3;
+        if ((ratioTitulo >= 0.6 || (comunsTitulo.length >= 1 && ratioIngs >= 0.5)) && (!melhor || score > melhor.score)) {
+            melhor = { receita: rec, score };
+        }
+    });
+    return melhor ? melhor.receita : null;
+}
 const GEMINI_API_KEY = "";
 const GEMINI_MODEL = "gemini-3-flash-preview";
+const PRODUCAO_IA_CACHE_STORAGE = "rende_ia_producao_cache";
 const CHAVE_IA_STORAGE = "rende_ia_chave";
 function lerChaveIA() {
     try {
@@ -2939,12 +2968,12 @@ function textoDaRespostaIA(data) {
         .map((p) => p.text)
         .join("");
 }
-async function enviarParaIA(modelo, payload, config = lerConfigIA()) {
+async function enviarParaIA(modelo, payload, config = lerConfigIA(), recurso = null) {
     if (!GEMINI_API_KEY && config.modo === "servidor") {
         return fetch(`${config.servidorUrl}/ia`, {
             method: "POST",
             headers: { "Content-Type": "application/json", "X-Rende-Codigo": config.codigoCasa },
-            body: JSON.stringify({ modelo, payload }),
+            body: JSON.stringify({ modelo, payload, recurso }),
         });
     }
     return fetch(buildGeminiUrl(modelo), {
@@ -2998,7 +3027,7 @@ async function chamarIA(recurso, payload, { pensamento = null, maxRetries = 3, e
     for (let tentativa = 0; tentativa <= maxRetries; tentativa++) {
         let resp;
         try {
-            resp = await enviarParaIA(modelo, comPensamento ? aplicarPensamento(payload, modelo, pensamento) : payload, config);
+            resp = await enviarParaIA(modelo, comPensamento ? aplicarPensamento(payload, modelo, pensamento) : payload, config, recurso);
         }
         catch (err) {
             if (tentativa === maxRetries) {
@@ -3243,6 +3272,233 @@ Defina o ambiente: "Despensa Seca", "Geladeira", "Freezer" ou "Limpeza & Bebê".
     const lido = JSON.parse(text);
     return { ...lido, itens: normalizarItensNota(lido.itens) };
 }
+function assinaturaContextoProducao({ estoque = [], foco = "", objetivos = [], restricoes = [], minutos = 60 }) {
+    const itens = (estoque || [])
+        .filter((e) => Number(e.quantidade) > 0)
+        .map((e) => { var _d; return `${normalizarNome(e.nome)}:${Number(e.quantidade)}:${e.unidade}:${(_d = e.validadeDias) !== null && _d !== void 0 ? _d : ""}`; })
+        .sort()
+        .join("|");
+    const obj = [...(objetivos || [])].sort().join(",");
+    const rest = [...(restricoes || [])].map(normalizarNome).sort().join(",");
+    return `${minutos}::${normalizarNome(foco)}::${obj}::${rest}::${itens}`;
+}
+function lerCacheProducaoIA() {
+    try {
+        const raw = JSON.parse(localStorage.getItem(PRODUCAO_IA_CACHE_STORAGE) || "null");
+        if (raw && typeof raw.assinatura === "string" && Array.isArray(raw.receitas))
+            return raw;
+    }
+    catch { }
+    return null;
+}
+function salvarCacheProducaoIA(assinatura, receitas) {
+    try {
+        localStorage.setItem(PRODUCAO_IA_CACHE_STORAGE, JSON.stringify({ assinatura, receitas, salvoEm: hojeISO() }));
+    }
+    catch { }
+}
+function normalizarReceitaGerada(r, prefixo = "rec-ia", idx = 0) {
+    const titulo = String((r && r.titulo) || "Receita sugerida").trim();
+    const momento = Object.keys(MOMENTOS_RECEITA).includes(r && r.momento) ? r.momento : "Almoço";
+    const ingredientes = Array.isArray(r && r.ingredientes) && r.ingredientes.length > 0
+        ? r.ingredientes.map((ing) => ({
+            nome: String(ing.nome || "").trim() || "Ingrediente",
+            qtd: Math.max(0.05, Number(ing.qtd) || 1),
+            unidade: String(ing.unidade || "un").trim(),
+        }))
+        : [{ nome: "Ingredientes variados", qtd: 1, unidade: "un" }];
+    const passos = Array.isArray(r && r.passos) && r.passos.length > 0
+        ? r.passos.map((p) => String(p || "").trim()).filter(Boolean)
+        : ["Prepare os ingredientes e finalize em fogo médio."];
+    return {
+        id: `${prefixo}-${Date.now()}-${idx}`,
+        titulo,
+        tempo: String((r && r.tempo) || "35 min").trim(),
+        rendimentoMarmitas: Math.max(1, Math.round(Number(r && r.rendimentoMarmitas) || 4)),
+        diaCozimento: String((r && r.diaCozimento) || "Produção em lote").trim(),
+        momento,
+        queryYoutube: titulo,
+        aproveitamento: String((r && r.aproveitamento) || "Aproveita os itens disponíveis na despensa.").trim(),
+        adaptacoes: {
+            adultos: String((r && r.adultos) || "Porção padrão temperada.").trim(),
+            crianca10a: String((r && r.crianca10a) || "Porção adequada para lancheira ou refeição.").trim(),
+            bebe1a6m: String((r && r.bebe1a6m) || "Separar porção sem sal e sem açúcar, bem macia.").trim(),
+        },
+        ingredientes,
+        passos,
+        origemIA: true,
+    };
+}
+async function gerarSugestoesProducaoComIA({ estoque = [], foco = "", objetivos = [], restricoes = [], minutos = 60, perfil = null, receitasExistentes = [], forcarNova = false, }) {
+    const assinatura = assinaturaContextoProducao({ estoque, foco, objetivos, restricoes, minutos });
+    if (!forcarNova) {
+        const cache = lerCacheProducaoIA();
+        if (cache && cache.assinatura === assinatura && cache.receitas.length > 0) {
+            const validasCache = cache.receitas.filter((r) => checarRestricoesReceita(r, restricoes).conflitos.length === 0);
+            if (validasCache.length > 0)
+                return { receitas: validasCache, doCache: true };
+        }
+    }
+    const disponiveis = [...(estoque || [])]
+        .filter((e) => Number(e.quantidade) > 0 && e.ambiente !== "Limpeza & Bebê")
+        .sort((a, b) => validadeParaOrdem(a.validadeDias) - validadeParaOrdem(b.validadeDias))
+        .slice(0, 35)
+        .map((e) => ({
+        nome: e.nome,
+        qtd: e.quantidade,
+        unidade: e.unidade,
+        validadeDias: e.validadeDias,
+        usarPrimeiro: e.validadeDias != null && Number(e.validadeDias) <= PEPS_LIMITE_RADAR,
+    }));
+    const objetivosTxt = (objetivos || [])
+        .map((id) => TAGS_OBJETIVOS[id] && TAGS_OBJETIVOS[id].rotulo)
+        .filter(Boolean)
+        .join("; ");
+    const existentesTxt = (receitasExistentes || []).map((r) => r.titulo).slice(0, 20).join(", ");
+    const prompt = `Você é um chef prático de cozinha doméstica e planejamento de marmitas no Brasil.
+Sugira 3 receitas NOVAS e práticas que caibam no tempo disponível de ${minutos} minutos, priorizando os ingredientes com "usarPrimeiro: true" (menor validade).
+- Família: ${perfil ? descreverComposicao(perfil) : "família brasileira"}
+- Foco do mês: ${foco || "Alimentação caseira equilibrada"}
+- Objetivos: ${objetivosTxt || "Nenhum específico"}
+- Restrições alimentares obrigatórias (NUNCA viole): ${restricoes.length ? restricoes.join(", ") : "Nenhuma"}
+- Despensa (ordenada por validade): ${JSON.stringify(disponiveis)}
+- Receitas já existentes (sugira diferentes): ${existentesTxt || "Nenhuma"}
+- Campo "momento" apenas entre: ${Object.keys(MOMENTOS_RECEITA).join(", ")}.`;
+    const payload = {
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+            responseMimeType: "application/json",
+            responseSchema: {
+                type: "OBJECT",
+                properties: {
+                    receitas: {
+                        type: "ARRAY",
+                        items: {
+                            type: "OBJECT",
+                            properties: {
+                                titulo: { type: "STRING" },
+                                tempo: { type: "STRING" },
+                                rendimentoMarmitas: { type: "NUMBER" },
+                                diaCozimento: { type: "STRING" },
+                                momento: { type: "STRING" },
+                                aproveitamento: { type: "STRING" },
+                                adultos: { type: "STRING" },
+                                crianca10a: { type: "STRING" },
+                                bebe1a6m: { type: "STRING" },
+                                ingredientes: {
+                                    type: "ARRAY",
+                                    items: {
+                                        type: "OBJECT",
+                                        properties: {
+                                            nome: { type: "STRING" },
+                                            qtd: { type: "NUMBER" },
+                                            unidade: { type: "STRING" },
+                                        },
+                                        required: ["nome", "qtd", "unidade"],
+                                    },
+                                },
+                                passos: { type: "ARRAY", items: { type: "STRING" } },
+                            },
+                            required: ["titulo", "tempo", "rendimentoMarmitas", "momento", "aproveitamento", "adultos", "crianca10a", "bebe1a6m", "ingredientes", "passos"],
+                        },
+                    },
+                },
+                required: ["receitas"],
+            },
+        },
+    };
+    const data = await chamarIA("producao", payload, { pensamento: "baixo" });
+    const text = textoDaRespostaIA(data);
+    if (!text)
+        throw new Error("Resposta vazia da IA");
+    const parsed = JSON.parse(text);
+    const validas = (parsed.receitas || [])
+        .map((r, idx) => normalizarReceitaGerada(r, "rec-ia", idx))
+        .filter((r) => checarRestricoesReceita(r, restricoes).conflitos.length === 0);
+    if (validas.length > 0)
+        salvarCacheProducaoIA(assinatura, validas);
+    return { receitas: validas, doCache: false };
+}
+async function organizarReceitaComIA({ textoLivre, receitaBase = null, estoque = [], restricoes = [], foco = "", perfil = null, }) {
+    const itensCasa = (estoque || []).slice(0, 40).map((e) => `${e.nome} (${e.unidade})`).join(", ");
+    const blocoMescla = receitaBase
+        ? `\nMESCLE/ATUALIZE esta receita existente da casa com o novo texto:\n${JSON.stringify({
+            titulo: receitaBase.titulo,
+            tempo: receitaBase.tempo,
+            rendimentoMarmitas: receitaBase.rendimentoMarmitas,
+            momento: receitaBase.momento,
+            ingredientes: receitaBase.ingredientes,
+            passos: receitaBase.passos,
+            adaptacoes: receitaBase.adaptacoes,
+        })}\n`
+        : "";
+    const prompt = `Organize este texto de receita em formato estruturado para cozinha doméstica e marmitas.
+${blocoMescla}
+Texto do usuário:
+"${textoLivre}"
+
+Contexto:
+- Família: ${perfil ? descreverComposicao(perfil) : "família brasileira"}
+- Foco do mês: ${foco || "Alimentação caseira"}
+- Restrições: ${restricoes.length ? restricoes.join(", ") : "Nenhuma"}
+- Itens da despensa (use nomes compatíveis quando corresponderem): ${itensCasa || "Nenhum"}
+- "momento" apenas entre: ${Object.keys(MOMENTOS_RECEITA).join(", ")}.
+- "preparacaoConhecida": diga em 1 frase curta se lembra algum prato conhecido da culinária (apenas pelo seu conhecimento, sem pesquisar na internet) ou "" se não lembrar.
+- "sugestoesMelhoria": 2 a 3 dicas curtas de proporção, tempo ou congelamento.`;
+    const payload = {
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+            responseMimeType: "application/json",
+            responseSchema: {
+                type: "OBJECT",
+                properties: {
+                    titulo: { type: "STRING" },
+                    tempo: { type: "STRING" },
+                    rendimentoMarmitas: { type: "NUMBER" },
+                    diaCozimento: { type: "STRING" },
+                    momento: { type: "STRING" },
+                    aproveitamento: { type: "STRING" },
+                    preparacaoConhecida: { type: "STRING" },
+                    sugestoesMelhoria: { type: "ARRAY", items: { type: "STRING" } },
+                    adultos: { type: "STRING" },
+                    crianca10a: { type: "STRING" },
+                    bebe1a6m: { type: "STRING" },
+                    ingredientes: {
+                        type: "ARRAY",
+                        items: {
+                            type: "OBJECT",
+                            properties: {
+                                nome: { type: "STRING" },
+                                qtd: { type: "NUMBER" },
+                                unidade: { type: "STRING" },
+                            },
+                            required: ["nome", "qtd", "unidade"],
+                        },
+                    },
+                    passos: { type: "ARRAY", items: { type: "STRING" } },
+                },
+                required: [
+                    "titulo", "tempo", "rendimentoMarmitas", "momento", "aproveitamento",
+                    "preparacaoConhecida", "sugestoesMelhoria", "adultos", "crianca10a",
+                    "bebe1a6m", "ingredientes", "passos",
+                ],
+            },
+        },
+    };
+    const data = await chamarIA("receita", payload, { pensamento: "baixo" });
+    const text = textoDaRespostaIA(data);
+    if (!text)
+        throw new Error("Falha ao organizar receita");
+    const parsed = JSON.parse(text);
+    const normalizada = normalizarReceitaGerada(parsed, "rec", 0);
+    return {
+        ...normalizada,
+        preparacaoConhecida: String(parsed.preparacaoConhecida || "").trim(),
+        sugestoesMelhoria: Array.isArray(parsed.sugestoesMelhoria)
+            ? parsed.sugestoesMelhoria.map((s) => String(s || "").trim()).filter(Boolean)
+            : [],
+    };
+}
 function HelpTip({ text, tone = "dark", className = "" }) {
     const [pos, setPos] = (0, react_1.useState)(null);
     const ref = (0, react_1.useRef)(null);
@@ -3401,22 +3657,38 @@ function ComparadorEmbalagens({ open, onClose, precoInicial = "" }) {
             comparaveis.length >= 2 && mesmaBase.length < comparaveis.length && (react_1.default.createElement("p", { className: "text-[11px] text-[#D4821A]" }, "Para comparar, use a mesma medida em todas (g/kg, ml/L ou un).")),
             react_1.default.createElement("p", { className: "text-[11px] text-[#6B7A5E]" }, "Dica: compare sempre pelo pre\u00E7o por kg ou litro. A embalagem maior nem sempre \u00E9 a mais barata."))));
 }
-function ProducaoLoteModal({ open, onClose, receitas, estoque, pessoas, podeCozinhar, onAdicionarFaltantes, onConcluir, notify, }) {
+function ProducaoLoteModal({ open, onClose, receitas, estoque, pessoas, podeCozinhar, onAdicionarFaltantes, onConcluir, notify, favoritas = [], onFavoritar = () => { }, restricoes = [], foco = "", objetivos = [], iaDisponivel = false, }) {
     const [minutos, setMinutos] = (0, react_1.useState)(60);
     const [minutosLivres, setMinutosLivres] = (0, react_1.useState)("");
     const [selecionadas, setSelecionadas] = (0, react_1.useState)([]);
     const [mult, setMult] = (0, react_1.useState)(1);
     const [dataISO, setDataISO] = (0, react_1.useState)(hojeISO());
+    const [ideiasIA, setIdeiasIA] = (0, react_1.useState)([]);
+    const [extrasIA, setExtrasIA] = (0, react_1.useState)([]);
+    const [carregandoIA, setCarregandoIA] = (0, react_1.useState)(false);
+    const [origemIA, setOrigemIA] = (0, react_1.useState)(null);
     (0, react_1.useEffect)(() => {
         if (open) {
             setSelecionadas([]);
             setMult(1);
             setDataISO(hojeISO());
+            setExtrasIA([]);
+            setIdeiasIA([]);
+            setOrigemIA(null);
         }
     }, [open]);
     const minutosEfetivos = Number(minutosLivres) > 0 ? Number(minutosLivres) : minutos;
-    const sugestoes = (0, react_1.useMemo)(() => sugerirCombinacoesProducao({ receitas, estoque, minutos: minutosEfetivos }), [receitas, estoque, minutosEfetivos]);
-    const receitasSel = (0, react_1.useMemo)(() => receitas.filter((r) => selecionadas.includes(r.id)), [receitas, selecionadas]);
+    const receitasBase = (0, react_1.useMemo)(() => {
+        const ids = new Set((receitas || []).map((r) => r.id));
+        const favs = (favoritas || []).filter((f) => !ids.has(f.id));
+        return [...(receitas || []), ...favs];
+    }, [receitas, favoritas]);
+    const todasReceitas = (0, react_1.useMemo)(() => {
+        const ids = new Set(receitasBase.map((r) => r.id));
+        return [...receitasBase, ...extrasIA.filter((r) => !ids.has(r.id))];
+    }, [receitasBase, extrasIA]);
+    const sugestoes = (0, react_1.useMemo)(() => sugerirCombinacoesProducao({ receitas: receitasBase, estoque, minutos: minutosEfetivos }), [receitasBase, estoque, minutosEfetivos]);
+    const receitasSel = (0, react_1.useMemo)(() => todasReceitas.filter((r) => selecionadas.includes(r.id)), [todasReceitas, selecionadas]);
     const tempoSel = receitasSel.reduce((s, r) => s + parseTempoMin(r.tempo), 0);
     const marmitasSel = receitasSel.reduce((s, r) => s + Math.round((Number(r.rendimentoMarmitas) || 4) * mult), 0);
     const plano = (0, react_1.useMemo)(() => montarListaProducao(receitasSel, estoque, mult), [receitasSel, estoque, mult]);
@@ -3442,6 +3714,47 @@ function ProducaoLoteModal({ open, onClose, receitas, estoque, pessoas, podeCozi
         if (receitasSel.length === 0)
             return notify("Escolha pelo menos uma receita.");
         onConcluir({ receitasSel, mult, dataISO, baixas: plano.baixas });
+    };
+    const jaFavorita = (rec) => (favoritas || []).some((f) => f.origemId === rec.id || f.id === rec.id);
+    const pedirIdeiasIA = async ({ forcarNova = false } = {}) => {
+        if (!podeCozinhar)
+            return notify(msgSemPermissao("cozinha"));
+        if (!iaDisponivel)
+            return notify("Configure a IA da casa em Casa › Outras definições para receber ideias novas.");
+        setCarregandoIA(true);
+        try {
+            const { receitas: novas, doCache } = await gerarSugestoesProducaoComIA({
+                estoque,
+                foco,
+                objetivos,
+                restricoes,
+                minutos: minutosEfetivos,
+                perfil: { membros: pessoas || [] },
+                receitasExistentes: receitasBase,
+                forcarNova,
+            });
+            setIdeiasIA(novas);
+            setOrigemIA(doCache ? "cache" : "nova");
+            if (novas.length === 0)
+                notify("A IA não trouxe ideias que combinem com as restrições da casa. Tente de novo.");
+        }
+        catch (err) {
+            notify(err && err.semConfig
+                ? "Configure a IA da casa para receber ideias novas."
+                : err && err.rede
+                    ? "Sem conexão agora. Tente de novo quando a internet voltar."
+                    : "Não consegui pedir ideias agora. Tente de novo em instantes.");
+        }
+        finally {
+            setCarregandoIA(false);
+        }
+    };
+    const usarIdeiaNoLote = (rec) => {
+        if (!selecionadas.includes(rec.id) && selecionadas.length >= 3) {
+            return notify("Escolha no máximo 3 receitas por lote.");
+        }
+        setExtrasIA((prev) => (prev.some((r) => r.id === rec.id) ? prev : [...prev, rec]));
+        setSelecionadas((prev) => (prev.includes(rec.id) ? prev : [...prev, rec.id]));
     };
     const tituloSecao = "text-xs font-bold text-[#2D5016] uppercase tracking-wide";
     return (react_1.default.createElement(Modal, { open: open, onClose: onClose, title: "Produ\u00E7\u00E3o de marmitas em lote", subtitle: "Escolha o tempo que voc\u00EA tem, veja as sugest\u00F5es e monte um lote s\u00F3.", maxWidth: "max-w-2xl" },
@@ -3493,8 +3806,35 @@ function ProducaoLoteModal({ open, onClose, receitas, estoque, pessoas, podeCozi
                                 " Desfazer")))));
                 })))),
             react_1.default.createElement("section", { className: "space-y-2" },
+                react_1.default.createElement("div", { className: "flex flex-col sm:flex-row sm:items-center justify-between gap-2" },
+                    react_1.default.createElement("h4", { className: tituloSecao }, "2b. Ideias novas com a IA (opcional)"),
+                    react_1.default.createElement("button", { type: "button", onClick: () => pedirIdeiasIA({ forcarNova: ideiasIA.length > 0 }), disabled: carregandoIA || !podeCozinhar, className: "px-3 py-2 rounded-lg bg-[#D4821A] hover:bg-[#B86B0E] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-40 self-start" },
+                        react_1.default.createElement(lucide_react_1.Sparkles, { className: "w-3.5 h-3.5" }),
+                        carregandoIA ? "Pedindo ideias…" : ideiasIA.length > 0 ? "Gerar outras ideias" : "Sugerir receitas novas")),
+                react_1.default.createElement("p", { className: "text-[11px] text-[#6B7A5E]" }, "A IA usa a despensa, o tempo escolhido e as restri\u00E7\u00F5es da casa. Ela n\u00E3o pesquisa na internet, ent\u00E3o confira medidas e tempos antes de cozinhar."),
+                !iaDisponivel && (react_1.default.createElement("p", { className: "text-[11px] text-[#8A5410]" }, "A IA da casa n\u00E3o est\u00E1 configurada. As sugest\u00F5es da casa continuam funcionando normalmente.")),
+                origemIA === "cache" && ideiasIA.length > 0 && (react_1.default.createElement("p", { className: "text-[10px] text-[#6B7A5E]" }, "Mostrando as ideias guardadas: a despensa e o tempo n\u00E3o mudaram desde o \u00FAltimo pedido.")),
+                ideiasIA.length > 0 && (react_1.default.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-3 gap-2" }, ideiasIA.map((rec) => {
+                    const fav = jaFavorita(rec);
+                    const usada = selecionadas.includes(rec.id);
+                    return (react_1.default.createElement("div", { key: rec.id, className: "p-3 rounded-xl border border-[#DDD8CC] bg-white flex flex-col gap-2" },
+                        react_1.default.createElement("p", { className: "text-xs font-bold text-[#1A1F16]" }, rec.titulo),
+                        react_1.default.createElement("p", { className: "text-[10px] text-[#6B7A5E]" },
+                            rec.momento,
+                            " \u00B7 ",
+                            rec.tempo,
+                            " \u00B7 rende ",
+                            rec.rendimentoMarmitas,
+                            " marmitas"),
+                        react_1.default.createElement("p", { className: "text-[11px] text-[#1A1F16]" }, rec.aproveitamento),
+                        react_1.default.createElement("div", { className: "mt-auto flex items-center gap-2" },
+                            react_1.default.createElement("button", { type: "button", onClick: () => usarIdeiaNoLote(rec), disabled: usada, className: "flex-1 px-3 py-2 rounded-lg text-xs font-bold bg-[#2D5016] text-white hover:bg-[#4A7C2F] disabled:bg-[#EDF5E8] disabled:text-[#2D5016]" }, usada ? "No lote ✓" : "Usar no lote"),
+                            react_1.default.createElement("button", { type: "button", onClick: () => onFavoritar(rec), "aria-pressed": fav, "aria-label": fav ? "Tirar das favoritas" : "Salvar nas favoritas", title: fav ? "Tirar das favoritas" : "Salvar nas favoritas", className: "p-2 rounded-lg border border-[#DDD8CC] hover:border-[#C0392B]" },
+                                react_1.default.createElement(lucide_react_1.Heart, { className: `w-4 h-4 ${fav ? "fill-[#C0392B] text-[#C0392B]" : "text-[#6B7A5E]"}` })))));
+                })))),
+            react_1.default.createElement("section", { className: "space-y-2" },
                 react_1.default.createElement("h4", { className: tituloSecao }, "3. Ou escolha as receitas (at\u00E9 3)"),
-                react_1.default.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1" }, receitas.map((r) => {
+                react_1.default.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1" }, todasReceitas.map((r) => {
                     const marcada = selecionadas.includes(r.id);
                     return (react_1.default.createElement("label", { key: r.id, className: `flex items-start gap-2 p-2.5 rounded-xl border cursor-pointer ${marcada ? "border-[#2D5016] bg-[#EDF5E8]" : "border-[#DDD8CC] bg-white"}` },
                         react_1.default.createElement("input", { type: "checkbox", checked: marcada, onChange: () => alternar(r.id), className: "mt-0.5 w-4 h-4 accent-[#2D5016]" }),
@@ -5337,7 +5677,7 @@ function CartaReceitaCozinha({ entrada, favorita, podeCozinhar, onAbrir, onFavor
             react_1.default.createElement(lucide_react_1.Play, { className: "w-3.5 h-3.5" }),
             " Cozinhar passo a passo")));
 }
-function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receitas, setReceitas, focusItem, focusRecipeId, onFocusConsumed, notify, podeCozinhar = true, pessoas = [], onAdicionarFaltantes = () => { }, favoritas = [], setFavoritas = () => { }, restricoes = [], foco = "", }) {
+function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receitas, setReceitas, focusItem, focusRecipeId, onFocusConsumed, notify, podeCozinhar = true, pessoas = [], onAdicionarFaltantes = () => { }, favoritas = [], setFavoritas = () => { }, restricoes = [], foco = "", objetivos = [], }) {
     const [activeRecipe, setActiveRecipe] = (0, react_1.useState)(null);
     const [scaleMultiplier, setScaleMultiplier] = (0, react_1.useState)(1);
     const [completedSteps, setCompletedSteps] = (0, react_1.useState)({});
@@ -5385,6 +5725,120 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
         onAviso: notify,
     });
     const dictatingRecipe = vozReceita.ouvindo;
+    const [passoNovaReceita, setPassoNovaReceita] = (0, react_1.useState)("texto");
+    const [textoNovaReceita, setTextoNovaReceita] = (0, react_1.useState)("");
+    const [parecidaNR, setParecidaNR] = (0, react_1.useState)(null);
+    const [recEditandoId, setRecEditandoId] = (0, react_1.useState)(null);
+    const [infoIANR, setInfoIANR] = (0, react_1.useState)(null);
+    const vozTextoNR = useDitadoVoz({
+        onTexto: (texto) => setTextoNovaReceita(texto),
+        onAviso: notify,
+    });
+    const subtituloNovaReceita = passoNovaReceita === "parecida"
+        ? "A casa já tem algo parecido. Escolha o que fazer."
+        : passoNovaReceita === "organizando"
+            ? "Um instante, a IA está organizando."
+            : passoNovaReceita === "revisao"
+                ? "Confira tudo antes de salvar."
+                : "Escreva ou fale a receita do seu jeito que a IA organiza.";
+    const resetarNovaReceita = () => {
+        vozTextoNR.parar();
+        setPassoNovaReceita("texto");
+        setTextoNovaReceita("");
+        setParecidaNR(null);
+        setRecEditandoId(null);
+        setInfoIANR(null);
+    };
+    const abrirNovaReceita = () => {
+        resetarNovaReceita();
+        setModalNovaReceita(true);
+    };
+    const fecharNovaReceita = () => {
+        vozTextoNR.parar();
+        setModalNovaReceita(false);
+    };
+    const handleDitarTextoNR = () => {
+        if (!vozTextoNR.suportado)
+            return notify("Microfone não disponível neste navegador. Escreva a receita no campo.");
+        const base = textoNovaReceita ? `${textoNovaReceita.replace(/\s+$/, "")}\n` : "";
+        if (vozTextoNR.ouvindo)
+            vozTextoNR.parar();
+        else
+            vozTextoNR.iniciar(base);
+    };
+    const preencherFormComIA = (r) => {
+        setRecForm({
+            titulo: r.titulo,
+            tempo: r.tempo,
+            rendimentoMarmitas: String(r.rendimentoMarmitas),
+            diaCozimento: r.diaCozimento,
+            momento: r.momento,
+            aproveitamento: r.aproveitamento,
+            adultos: r.adaptacoes.adultos,
+            crianca10a: r.adaptacoes.crianca10a,
+            bebe1a6m: r.adaptacoes.bebe1a6m,
+            ingredientesTexto: r.ingredientes.map((i) => `${i.qtd} ${i.unidade} ${i.nome}`).join("\n"),
+            passosTexto: r.passos.join("\n"),
+        });
+    };
+    const organizarNovaReceita = async (base) => {
+        setPassoNovaReceita("organizando");
+        try {
+            const r = await organizarReceitaComIA({
+                textoLivre: textoNovaReceita.trim(),
+                receitaBase: base,
+                estoque,
+                restricoes,
+                foco,
+                perfil: { membros: pessoas || [] },
+            });
+            preencherFormComIA(r);
+            setRecEditandoId(base ? base.id : null);
+            setInfoIANR({ preparacaoConhecida: r.preparacaoConhecida, sugestoesMelhoria: r.sugestoesMelhoria });
+            const conflito = checarRestricoesReceita(r, restricoes).conflitos[0];
+            if (conflito) {
+                notify(`Atenção: a receita tem "${conflito.ingrediente}", que não combina com "${conflito.restricao}". Ajuste antes de salvar.`);
+            }
+            setPassoNovaReceita("revisao");
+        }
+        catch (err) {
+            if (base)
+                preencherFormComIA(base);
+            setRecEditandoId(base ? base.id : null);
+            setInfoIANR(null);
+            setPassoNovaReceita("revisao");
+            notify(err && err.semConfig
+                ? "A IA não está configurada: preencha a receita manualmente."
+                : "Não consegui organizar com a IA agora. Confira e preencha a receita manualmente.");
+        }
+    };
+    const continuarNovaReceita = () => {
+        if (!podeCozinhar)
+            return notify(msgSemPermissao("cozinha"));
+        const txt = textoNovaReceita.trim();
+        if (txt.length < 4)
+            return notify("Conte um pouco da receita: o nome, os ingredientes ou o jeito de fazer.");
+        vozTextoNR.parar();
+        const parecida = buscarReceitaParecida(txt, receitas);
+        if (parecida) {
+            setParecidaNR(parecida);
+            setPassoNovaReceita("parecida");
+            return;
+        }
+        organizarNovaReceita(null);
+    };
+    const usarExistenteNR = () => {
+        if (!parecidaNR)
+            return;
+        vozTextoNR.parar();
+        setActiveRecipe(parecidaNR);
+        setScaleMultiplier(1);
+        setCompletedSteps({});
+        setModalNovaReceita(false);
+        setPassoNovaReceita("texto");
+        setTextoNovaReceita("");
+        setParecidaNR(null);
+    };
     const consumeMarmita = (id, delta) => {
         setMarmitas((prev) => prev
             .map((m) => m.id === id
@@ -5542,7 +5996,7 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
             .filter((l) => l.trim());
         setReceitas((prev) => [
             {
-                id: `rec-${Date.now()}`,
+                id: recEditandoId || `rec-${Date.now()}`,
                 titulo: recForm.titulo.trim(),
                 tempo: recForm.tempo || "30 min",
                 rendimentoMarmitas: Number(recForm.rendimentoMarmitas) || 4,
@@ -5562,8 +6016,13 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
                     ? passosParsed
                     : ["Prepare os ingredientes higienizados e finalize conforme preferência."],
             },
-            ...prev,
+            ...prev.filter((r) => r.id !== recEditandoId),
         ]);
+        setRecEditandoId(null);
+        setParecidaNR(null);
+        setInfoIANR(null);
+        setPassoNovaReceita("texto");
+        setTextoNovaReceita("");
         setModalNovaReceita(false);
         setRecForm({
             titulo: "",
@@ -5625,7 +6084,7 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
                         react_1.default.createElement("button", { onClick: () => consumeMarmita(m.id, -1), className: "px-2.5 py-1 rounded-lg bg-white border border-[#DDD8CC] text-xs font-bold hover:border-[#C0392B] hover:text-[#C0392B]" }, "-1"),
                         react_1.default.createElement("button", { onClick: () => consumeMarmita(m.id, 1), className: "p-1.5 rounded-lg bg-[#2D5016] text-white hover:bg-[#4A7C2F]" },
                             react_1.default.createElement(lucide_react_1.Plus, { className: "w-3.5 h-3.5" }))))))))),
-        react_1.default.createElement(ProducaoLoteModal, { open: producaoAberta, onClose: () => setProducaoAberta(false), receitas: receitas, estoque: estoque, pessoas: pessoas, podeCozinhar: podeCozinhar, onAdicionarFaltantes: onAdicionarFaltantes, onConcluir: handleConcluirProducao, notify: notify }),
+        react_1.default.createElement(ProducaoLoteModal, { open: producaoAberta, onClose: () => setProducaoAberta(false), receitas: receitas, estoque: estoque, pessoas: pessoas, podeCozinhar: podeCozinhar, onAdicionarFaltantes: onAdicionarFaltantes, onConcluir: handleConcluirProducao, notify: notify, favoritas: favoritas, onFavoritar: toggleFavorita, restricoes: restricoes, foco: foco, objetivos: objetivos, iaDisponivel: iaConfigurada() }),
         react_1.default.createElement("div", { className: "bg-white rounded-2xl p-4 sm:p-5 md:p-6 border border-[#DDD8CC] shadow-xs space-y-4" },
             react_1.default.createElement("div", { className: "flex flex-col sm:flex-row sm:items-center justify-between gap-3" },
                 react_1.default.createElement("div", null,
@@ -5634,7 +6093,7 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
                         "O que cozinhar agora",
                         react_1.default.createElement(HelpTip, { text: AJUDA.cozinhar })),
                     react_1.default.createElement("p", { className: "text-xs text-[#6B7A5E]" }, "Receitas para aproveitar o que vence primeiro e render marmitas para a semana.")),
-                react_1.default.createElement("button", { onClick: () => setModalNovaReceita(true), className: "px-4 py-2 rounded-xl bg-[#D4821A] hover:bg-[#B86B0E] text-white text-xs font-semibold flex items-center gap-1.5 self-start" },
+                react_1.default.createElement("button", { onClick: abrirNovaReceita, className: "px-4 py-2 rounded-xl bg-[#D4821A] hover:bg-[#B86B0E] text-white text-xs font-semibold flex items-center gap-1.5 self-start" },
                     react_1.default.createElement(lucide_react_1.Plus, { className: "w-4 h-4" }),
                     " Nova receita")),
             focusItem && (react_1.default.createElement("div", { className: "p-3 rounded-xl bg-[#EDF5E8] border border-[#C3DEB0] text-xs text-[#2D5016] font-medium" },
@@ -5776,9 +6235,60 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
                     react_1.default.createElement("button", { type: "submit", className: "px-5 py-2 rounded-xl bg-[#2D5016] text-white text-xs font-bold" }, "Guardar no freezer")))),
         react_1.default.createElement(Modal, { open: modalNovaReceita, onClose: () => {
                 vozReceita.parar();
-                setModalNovaReceita(false);
-            }, title: "Nova receita", subtitle: "Cadastre manualmente ou dite o modo de preparo usando o microfone." },
-            react_1.default.createElement("form", { onSubmit: handleSaveNewRecipe, className: "space-y-3" },
+                fecharNovaReceita();
+            }, title: passoNovaReceita === "revisao" && recEditandoId ? "Mesclar receita" : "Nova receita", subtitle: subtituloNovaReceita },
+            passoNovaReceita === "texto" && (react_1.default.createElement("div", { className: "space-y-3" },
+                react_1.default.createElement("div", { className: "p-3 rounded-xl bg-[#FDF8F0] border border-[#DDD8CC] text-xs text-[#6B7A5E] leading-relaxed" }, "Escreva ou fale a receita do seu jeito: nome, ingredientes e modo de fazer. A IA organiza tudo e confere se j\u00E1 existe algo parecido na casa. Ela usa s\u00F3 o que conhece e as receitas da casa, sem pesquisar na internet."),
+                react_1.default.createElement("div", { className: "flex items-center justify-between gap-2" },
+                    react_1.default.createElement("label", { htmlFor: "texto-nova-receita", className: "text-xs font-semibold" }, "Conte a receita"),
+                    react_1.default.createElement("button", { type: "button", onClick: handleDitarTextoNR, "aria-pressed": vozTextoNR.ouvindo, "aria-label": vozTextoNR.ouvindo ? "Parar de ouvir" : "Falar a receita", className: `min-h-[28px] px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 ${vozTextoNR.ouvindo ? "bg-[#C0392B] text-white" : "bg-[#EDF5E8] text-[#2D5016]"}` }, vozTextoNR.ouvindo ? (react_1.default.createElement(OndasVoz, null)) : (react_1.default.createElement(react_1.default.Fragment, null,
+                        react_1.default.createElement(lucide_react_1.Mic, { className: "w-3 h-3" }),
+                        " Falar a receita")))),
+                react_1.default.createElement("textarea", { id: "texto-nova-receita", rows: 6, value: textoNovaReceita, onChange: (e) => setTextoNovaReceita(e.target.value), readOnly: vozTextoNR.ouvindo, placeholder: "Ex.: bolo de cenoura fofinho com cobertura de chocolate, feito com 3 ovos, 2 cenouras e farinha de trigo...", className: `w-full p-2.5 rounded-xl border text-sm ${vozTextoNR.ouvindo ? "border-[#C0392B]" : "border-[#DDD8CC]"}` }),
+                react_1.default.createElement("div", { className: "flex flex-col sm:flex-row gap-2 justify-between pt-1" },
+                    react_1.default.createElement("button", { type: "button", onClick: () => {
+                            vozTextoNR.parar();
+                            setRecEditandoId(null);
+                            setInfoIANR(null);
+                            setPassoNovaReceita("revisao");
+                        }, className: "px-4 py-2 rounded-xl border border-[#DDD8CC] text-xs font-semibold text-[#6B7A5E]" }, "Preencher sem a IA"),
+                    react_1.default.createElement("div", { className: "flex gap-2 justify-end" },
+                        react_1.default.createElement("button", { type: "button", onClick: fecharNovaReceita, className: "px-4 py-2 rounded-xl text-xs font-semibold text-[#6B7A5E]" }, "Cancelar"),
+                        react_1.default.createElement("button", { type: "button", onClick: continuarNovaReceita, disabled: !textoNovaReceita.trim(), className: "px-5 py-2 rounded-xl bg-[#D4821A] hover:bg-[#B86B0E] text-white text-xs font-bold disabled:opacity-40 flex items-center gap-1.5" },
+                            react_1.default.createElement(lucide_react_1.Sparkles, { className: "w-3.5 h-3.5" }),
+                            " Organizar receita"))))),
+            passoNovaReceita === "parecida" && parecidaNR && (react_1.default.createElement("div", { className: "space-y-3" },
+                react_1.default.createElement("div", { className: "p-3 rounded-xl bg-[#FDF1E1] border border-[#F2D4A4] text-xs text-[#8A5410] leading-relaxed" },
+                    "A casa j\u00E1 tem uma receita parecida: ",
+                    react_1.default.createElement("strong", null, parecidaNR.titulo),
+                    ". O que voc\u00EA quer fazer?"),
+                react_1.default.createElement("div", { className: "grid grid-cols-1 gap-2" },
+                    react_1.default.createElement("button", { type: "button", onClick: usarExistenteNR, className: "px-4 py-2.5 rounded-xl bg-[#2D5016] hover:bg-[#4A7C2F] text-white text-xs font-bold text-left" },
+                        "Usar a existente",
+                        react_1.default.createElement("span", { className: "block font-normal text-[10px] text-white/80" }, "Abre a receita que j\u00E1 est\u00E1 na casa.")),
+                    react_1.default.createElement("button", { type: "button", onClick: () => organizarNovaReceita(parecidaNR), className: "px-4 py-2.5 rounded-xl bg-white border border-[#2D5016] text-[#2D5016] hover:bg-[#EDF5E8] text-xs font-bold text-left" },
+                        "Mesclar com a existente",
+                        react_1.default.createElement("span", { className: "block font-normal text-[10px] text-[#6B7A5E]" }, "A IA junta o que voc\u00EA escreveu com a receita atual.")),
+                    react_1.default.createElement("button", { type: "button", onClick: () => organizarNovaReceita(null), className: "px-4 py-2.5 rounded-xl bg-white border border-[#DDD8CC] text-[#1A1F16] hover:border-[#D4821A] text-xs font-bold text-left" },
+                        "Criar nova mesmo assim",
+                        react_1.default.createElement("span", { className: "block font-normal text-[10px] text-[#6B7A5E]" }, "Cadastra como uma receita separada."))),
+                react_1.default.createElement("div", null,
+                    react_1.default.createElement("button", { type: "button", onClick: () => setPassoNovaReceita("texto"), className: "px-4 py-2 rounded-xl text-xs font-semibold text-[#6B7A5E]" }, "\u2190 Voltar ao texto")))),
+            passoNovaReceita === "organizando" && (react_1.default.createElement("div", { className: "py-10 flex flex-col items-center gap-3 text-center", role: "status" },
+                react_1.default.createElement(lucide_react_1.Sparkles, { className: "w-6 h-6 text-[#D4821A] animate-pulse" }),
+                react_1.default.createElement("p", { className: "text-sm font-semibold text-[#2D5016]" }, "Organizando sua receita\u2026"),
+                react_1.default.createElement("p", { className: "text-xs text-[#6B7A5E]" }, "Isso leva uns segundinhos."))),
+            passoNovaReceita === "revisao" && (react_1.default.createElement("form", { onSubmit: handleSaveNewRecipe, className: "space-y-3" },
+                react_1.default.createElement("div", null,
+                    react_1.default.createElement("button", { type: "button", onClick: () => setPassoNovaReceita("texto"), className: "text-xs font-semibold text-[#6B7A5E] underline" }, "\u2190 Voltar ao texto")),
+                infoIANR && (infoIANR.preparacaoConhecida || infoIANR.sugestoesMelhoria.length > 0) && (react_1.default.createElement("div", { className: "p-3 rounded-xl bg-[#EDF5E8] border border-[#C3DEB0] text-xs text-[#2D5016] space-y-1.5" },
+                    react_1.default.createElement("p", { className: "font-bold flex items-center gap-1.5" },
+                        react_1.default.createElement(lucide_react_1.Sparkles, { className: "w-3.5 h-3.5" }),
+                        " A IA organizou sua receita. Confira antes de salvar."),
+                    infoIANR.preparacaoConhecida && react_1.default.createElement("p", null,
+                        "Parece com: ",
+                        infoIANR.preparacaoConhecida),
+                    infoIANR.sugestoesMelhoria.length > 0 && (react_1.default.createElement("ul", { className: "list-disc pl-4 space-y-0.5" }, infoIANR.sugestoesMelhoria.map((s, i) => (react_1.default.createElement("li", { key: i }, s))))))),
                 react_1.default.createElement("div", null,
                     react_1.default.createElement("label", { className: "block text-xs font-semibold mb-1" }, "Nome da Receita *"),
                     react_1.default.createElement("input", { required: true, type: "text", value: recForm.titulo, onChange: (e) => setRecForm({ ...recForm, titulo: e.target.value }), placeholder: "Ex: Bolinho Assado de Cuscuz com Queijo e Tomate", className: "w-full px-3.5 py-2 rounded-xl border border-[#DDD8CC] text-sm" })),
@@ -5815,8 +6325,8 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
                         react_1.default.createElement("label", { className: "block text-xs font-semibold text-[#1F5C8B] mb-1" }, "Para o beb\u00EA"),
                         react_1.default.createElement("input", { type: "text", value: recForm.bebe1a6m, onChange: (e) => setRecForm({ ...recForm, bebe1a6m: e.target.value }), className: "w-full px-3 py-1.5 rounded-xl border border-[#DDD8CC] text-xs" }))),
                 react_1.default.createElement("div", { className: "flex justify-end gap-2 pt-2" },
-                    react_1.default.createElement("button", { type: "button", onClick: () => setModalNovaReceita(false), className: "px-4 py-2 rounded-xl text-xs font-semibold text-[#6B7A5E]" }, "Cancelar"),
-                    react_1.default.createElement("button", { type: "submit", className: "px-5 py-2 rounded-xl bg-[#2D5016] text-white text-xs font-bold" }, "Salvar Receita"))))));
+                    react_1.default.createElement("button", { type: "button", onClick: fecharNovaReceita, className: "px-4 py-2 rounded-xl text-xs font-semibold text-[#6B7A5E]" }, "Cancelar"),
+                    react_1.default.createElement("button", { type: "submit", className: "px-5 py-2 rounded-xl bg-[#2D5016] text-white text-xs font-bold" }, recEditandoId ? "Salvar mesclagem" : "Salvar Receita")))))));
 }
 function BadgePrecoMercado({ precoAtual, hist }) {
     const semCompra = react_1.default.createElement("span", { className: "text-[11px] text-[#6B7A5E]" }, "Sem compra nos \u00FAltimos 90d");
@@ -8414,12 +8924,13 @@ function App() {
                     setActiveTab(tab);
                 } })),
             activeTab === "despensa" && (react_1.default.createElement(DespensaVozTab, { estoque: db.estoque, setEstoque: setEstoque, initialFilter: despensaFilter, initialAmbiente: despensaAmbiente, podeDespensa: permsAtivas.despensa, onAddToMarket: handleAddToMarket, notify: notify })),
-            activeTab === "cozinha" && (react_1.default.createElement(CozinhaMarmitasTab, { estoque: db.estoque, setEstoque: setEstoque, marmitas: db.marmitas, setMarmitas: setMarmitas, receitas: db.receitas, setReceitas: setReceitas, focusItem: cookFocusItem, focusRecipeId: cookFocusRecipeId, onFocusConsumed: () => setCookFocusRecipeId(null), podeCozinhar: permsAtivas.cozinha, pessoas: pessoasDaCasa(perfilAtivo), onAdicionarFaltantes: handleAddManyToMarket, favoritas: db.receitasFavoritas || [], setFavoritas: setReceitasFavoritas, restricoes: perfilAtivo.restricoesAlimentares || [], foco: perfilAtivo.focoNutricional || "", notify: notify })),
+            activeTab === "cozinha" && (react_1.default.createElement(CozinhaMarmitasTab, { estoque: db.estoque, setEstoque: setEstoque, marmitas: db.marmitas, setMarmitas: setMarmitas, receitas: db.receitas, setReceitas: setReceitas, focusItem: cookFocusItem, focusRecipeId: cookFocusRecipeId, onFocusConsumed: () => setCookFocusRecipeId(null), podeCozinhar: permsAtivas.cozinha, pessoas: pessoasDaCasa(perfilAtivo), onAdicionarFaltantes: handleAddManyToMarket, favoritas: db.receitasFavoritas || [], setFavoritas: setReceitasFavoritas, restricoes: perfilAtivo.restricoesAlimentares || [], foco: perfilAtivo.focoNutricional || "", objetivos: perfilAtivo.objetivosMes || [], notify: notify })),
             activeTab === "mercado" && (react_1.default.createElement(MercadoScannerTab, { listaCompras: db.listaCompras, setListaCompras: setListaCompras, estoque: db.estoque, setEstoque: setEstoque, setCompras: setCompras, setCentroCustos: setCentroCustos, notify: notify, compras: db.compras, podeCompras: permsAtivas.compras, onCicloCompras: aplicarCicloCompras, podeNotas: permsAtivas.notas })),
             activeTab === "perfis" && (react_1.default.createElement(PerfisDadosTab, { perfis: db.perfis, setPerfis: setPerfis, perfilAtivoId: db.perfilAtivoId, onCicloCompras: aplicarCicloCompras, onExportDatabaseJson: handleExportDatabaseJson, onImportDatabaseJson: handleImportDatabaseJson, onResetBaseV2: handleResetBaseV2, notify: notify, usuarioAtivo: usuarioAtivo, permissoes: permsAtivas, compras: db.compras, estoque: db.estoque, setCompras: setCompras, setEstoque: setEstoque, setCentroCustos: setCentroCustos, lembretes: db.lembretes, onLembretes: (lista) => permsAtivas.lembretes
                     ? setDb((p) => ({ ...p, lembretes: lista }))
                     : notify(msgSemPermissao("lembretes")) })))));
 }
+
 };var Rc=On("app").default;if(typeof globalThis!="undefined"&&(globalThis.__RENDE_APP=Rc),typeof document!="undefined"&&document.getElementById&&document.getElementById("root")){var yf=On("react");On("react-dom-client").createRoot(document.getElementById("root")).render(yf.createElement(Rc))}})();
 
 </script>
