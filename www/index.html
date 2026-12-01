@@ -237,7 +237,11 @@ const EMOJIS_MORADORES = [
     "🦊", "🐼", "🦁", "🐯", "🐸", "🐶", "🐱", "🐰", "🦄", "🐻",
     "🌟", "🍀", "🌈", "🌻", "⚽", "🎨", "🚀", "🍓", "🍕", "🎸",
 ];
-const VERSAO_APP = "2.5.1";
+const VERSAO_APP = "2.5.2";
+const FAMILIA_CODIGO_ENTRADA = "3461";
+const SERVIDOR_CASA_PADRAO = "";
+const URL_PUBLICA_APP = "https://odegani.github.io/rende-android/";
+const SYNC_INTERVALO_MS = 30000;
 const LIMITE_OBJETIVOS_MES = 2;
 const TAGS_OBJETIVOS = {
     comida_verdade: {
@@ -2573,6 +2577,357 @@ function criarBancoPrimeiroAcesso() {
         onboarding: { concluido: false },
     };
 }
+const COLECOES_SYNC = ["estoque", "marmitas", "receitas", "receitasFavoritas", "listaCompras", "compras", "lembretes"];
+const CAMPOS_SO_DO_APARELHO = ["usuarioAtivoId", "familia", "analiseIA", "atualizadoEm"];
+const REMOVIDOS_VALIDADE_MS = 90 * 24 * 3600 * 1000;
+function semControleSync(obj) {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj))
+        return obj;
+    const { _ts, ...resto } = obj;
+    return resto;
+}
+function mesmoConteudoSync(a, b) {
+    if (a === b)
+        return true;
+    try {
+        return JSON.stringify(semControleSync(a)) === JSON.stringify(semControleSync(b));
+    }
+    catch {
+        return false;
+    }
+}
+function carimbarListaSync(antes, depois, chave, removidos, usuarioId, agora, marcarAutor) {
+    const lista = Array.isArray(depois) ? depois : [];
+    const mapaAntes = new Map((Array.isArray(antes) ? antes : []).filter((i) => i && i.id != null).map((i) => [i.id, i]));
+    if (antes === depois)
+        return { lista, mudou: false };
+    let mudou = false;
+    const idsDepois = new Set();
+    const nova = lista.map((item) => {
+        if (!item || item.id == null)
+            return item;
+        idsDepois.add(item.id);
+        const anterior = mapaAntes.get(item.id);
+        if (!anterior) {
+            mudou = true;
+            if (removidos[chave] && removidos[chave][item.id]) {
+                const { [item.id]: _x, ...resto } = removidos[chave];
+                removidos[chave] = resto;
+            }
+            const autor = item.criadoPor || (marcarAutor ? usuarioId || null : null);
+            return autor ? { ...item, criadoPor: autor, _ts: agora } : { ...item, _ts: agora };
+        }
+        if (anterior === item || mesmoConteudoSync(anterior, item))
+            return item;
+        mudou = true;
+        return { ...item, _ts: agora };
+    });
+    mapaAntes.forEach((_v, id) => {
+        if (!idsDepois.has(id)) {
+            mudou = true;
+            removidos[chave] = { ...(removidos[chave] || {}), [id]: agora };
+        }
+    });
+    return { lista: mudou ? nova : lista, mudou };
+}
+function limparRemovidosSync(removidos, agora) {
+    const limpo = {};
+    Object.keys(removidos || {}).forEach((chave) => {
+        const marcas = {};
+        Object.entries(removidos[chave] || {}).forEach(([id, ts]) => {
+            if (agora - Number(ts) < REMOVIDOS_VALIDADE_MS)
+                marcas[id] = ts;
+        });
+        if (Object.keys(marcas).length)
+            limpo[chave] = marcas;
+    });
+    return limpo;
+}
+function carimbarBancoSync(antes, depois, agora = Date.now()) {
+    if (!antes || !depois || antes === depois)
+        return depois;
+    const usuarioId = depois.usuarioAtivoId || null;
+    const marcarAutor = !!(antes.onboarding && antes.onboarding.concluido);
+    const removidos = { ...(depois._removidos || {}) };
+    let mudou = false;
+    const out = { ...depois };
+    COLECOES_SYNC.forEach((c) => {
+        const r = carimbarListaSync(antes[c], depois[c], c, removidos, usuarioId, agora, marcarAutor);
+        if (r.mudou) {
+            out[c] = r.lista;
+            mudou = true;
+        }
+    });
+    const gasAntes = (antes.gasBotijao && antes.gasBotijao.compras) || [];
+    const gasDepois = (depois.gasBotijao && depois.gasBotijao.compras) || [];
+    const rg = carimbarListaSync(gasAntes, gasDepois, "gas", removidos, usuarioId, agora, marcarAutor);
+    if (rg.mudou) {
+        out.gasBotijao = { ...(depois.gasBotijao || {}), compras: rg.lista };
+        mudou = true;
+    }
+    if (antes.perfis !== depois.perfis) {
+        const mapaPerfis = new Map((antes.perfis || []).map((p) => [p.id, p]));
+        let perfisMudaram = false;
+        const perfis = (depois.perfis || []).map((p) => {
+            const ant = mapaPerfis.get(p.id);
+            const rm = carimbarListaSync(ant ? ant.membros : [], p.membros, `membros:${p.id}`, removidos, usuarioId, agora, marcarAutor);
+            let novo = rm.mudou ? { ...p, membros: rm.lista } : p;
+            const { membros: _a, ...camposAnt } = ant || {};
+            const { membros: _b, ...camposNovo } = p;
+            if (!ant || !mesmoConteudoSync(camposAnt, camposNovo))
+                novo = { ...novo, _ts: agora };
+            if (novo !== p)
+                perfisMudaram = true;
+            return novo;
+        });
+        if (perfisMudaram) {
+            out.perfis = perfis;
+            mudou = true;
+        }
+    }
+    if (antes.centro_custos !== depois.centro_custos && !mesmoConteudoSync(antes.centro_custos, depois.centro_custos)) {
+        out.centro_custos = { ...(depois.centro_custos || {}), _ts: agora };
+        mudou = true;
+    }
+    if (!mudou)
+        return depois;
+    out._removidos = limparRemovidosSync(removidos, agora);
+    return out;
+}
+function vencedorSync(a, b) {
+    const ta = Number(a && a._ts) || 0;
+    const tb = Number(b && b._ts) || 0;
+    if (ta !== tb)
+        return ta > tb ? a : b;
+    if (mesmoConteudoSync(a, b))
+        return a;
+    return JSON.stringify(a) >= JSON.stringify(b) ? a : b;
+}
+function mesclarListaSync(local, remoto, marcas = {}) {
+    const l = (Array.isArray(local) ? local : []).filter((i) => i && i.id != null);
+    const r = (Array.isArray(remoto) ? remoto : []).filter((i) => i && i.id != null);
+    const mapaR = new Map(r.map((i) => [i.id, i]));
+    const idsL = new Set(l.map((i) => i.id));
+    const antesDe = new Map();
+    let fila = [];
+    r.forEach((i) => {
+        if (idsL.has(i.id)) {
+            if (fila.length)
+                antesDe.set(i.id, fila);
+            fila = [];
+        }
+        else
+            fila.push(i);
+    });
+    const out = [];
+    l.forEach((i) => {
+        (antesDe.get(i.id) || []).forEach((x) => out.push(x));
+        out.push(mapaR.has(i.id) ? vencedorSync(i, mapaR.get(i.id)) : i);
+    });
+    fila.forEach((x) => out.push(x));
+    return out.filter((i) => !(marcas[i.id] && Number(marcas[i.id]) >= (Number(i._ts) || 0)));
+}
+function mesclarRemovidosSync(a = {}, b = {}) {
+    const out = {};
+    [...new Set([...Object.keys(a || {}), ...Object.keys(b || {})])].forEach((chave) => {
+        const m = { ...((a || {})[chave] || {}) };
+        Object.entries((b || {})[chave] || {}).forEach(([id, ts]) => {
+            if (!m[id] || Number(ts) > Number(m[id]))
+                m[id] = ts;
+        });
+        out[chave] = m;
+    });
+    return out;
+}
+function mesclarBancoSync(local, remoto) {
+    if (!remoto)
+        return local;
+    if (!local)
+        return remoto;
+    const removidos = mesclarRemovidosSync(local._removidos, remoto._removidos);
+    const out = { ...remoto, ...Object.fromEntries(CAMPOS_SO_DO_APARELHO.filter((k) => k in local).map((k) => [k, local[k]])) };
+    COLECOES_SYNC.forEach((c) => {
+        out[c] = mesclarListaSync(local[c], remoto[c], removidos[c] || {});
+    });
+    out.gasBotijao = {
+        ...(remoto.gasBotijao || local.gasBotijao || {}),
+        compras: mesclarListaSync((local.gasBotijao && local.gasBotijao.compras) || [], (remoto.gasBotijao && remoto.gasBotijao.compras) || [], removidos.gas || {}),
+    };
+    const perfisR = new Map((remoto.perfis || []).map((p) => [p.id, p]));
+    const perfisMesclados = mesclarListaSync(local.perfis, remoto.perfis, removidos.perfis || {}).map((p) => {
+        const pl = (local.perfis || []).find((x) => x.id === p.id);
+        const pr = perfisR.get(p.id);
+        if (!pl || !pr)
+            return p;
+        const base = vencedorSync(pl, pr);
+        return { ...base, membros: mesclarListaSync(pl.membros, pr.membros, removidos[`membros:${p.id}`] || {}) };
+    });
+    out.perfis = perfisMesclados.length ? perfisMesclados : local.perfis;
+    out.centro_custos = vencedorSync(local.centro_custos || {}, remoto.centro_custos || {});
+    out.onboarding = { concluido: !!((local.onboarding && local.onboarding.concluido) || (remoto.onboarding && remoto.onboarding.concluido)) };
+    out._removidos = removidos;
+    return out;
+}
+function bancoParaServidorSync(db) {
+    const out = { ...(db || {}) };
+    CAMPOS_SO_DO_APARELHO.forEach((k) => delete out[k]);
+    return out;
+}
+function mesmoBancoSync(a, b) {
+    try {
+        return JSON.stringify(bancoParaServidorSync(a)) === JSON.stringify(bancoParaServidorSync(b));
+    }
+    catch {
+        return false;
+    }
+}
+function normalizarCredencial(texto) {
+    const t = String(texto || "").trim();
+    if (!t)
+        return "";
+    if (t.includes("@")) {
+        const e = t.toLowerCase();
+        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) ? e : "";
+    }
+    let d = t.replace(/\D/g, "");
+    if (d.length === 10 || d.length === 11)
+        d = `55${d}`;
+    return d.length >= 12 && d.length <= 13 ? d : "";
+}
+function servidorDaFamilia(familia) {
+    return normalizarUrlServidor((familia && familia.servidorUrl) || SERVIDOR_CASA_PADRAO || lerConfigIA().servidorUrl || "");
+}
+function novoIdFamilia() {
+    const letras = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let id = "";
+    try {
+        const bytes = new Uint8Array(18);
+        crypto.getRandomValues(bytes);
+        bytes.forEach((b) => (id += letras[b % letras.length]));
+    }
+    catch {
+        for (let i = 0; i < 18; i++)
+            id += letras[Math.floor(Math.random() * letras.length)];
+    }
+    return `fam-${id}`;
+}
+function urlBaseApp() {
+    try {
+        const l = window.location;
+        if (/^https?:$/.test(l.protocol) && !/^(localhost|127\.|10\.|192\.168\.)/.test(l.hostname)) {
+            return `${l.origin}${l.pathname.replace(/index\.html$/, "")}`;
+        }
+    }
+    catch {
+    }
+    return URL_PUBLICA_APP;
+}
+function linkConviteFamilia(familia, membroId) {
+    const servidor = servidorDaFamilia(familia).replace(/^https:\/\//, "");
+    const m = membroId ? `&m=${encodeURIComponent(membroId)}` : "";
+    return `${urlBaseApp()}?familia=${familia.id}&s=${encodeURIComponent(servidor)}${m}`;
+}
+function textoConviteFamilia({ nome, nomeCasa, quemConvida, link }) {
+    return [
+        `Oi ${nome}! 💚`,
+        `Venha fazer parte da minha família${nomeCasa ? ` "${nomeCasa}"` : ""} no Rende.app!`,
+        "Lá a gente cuida junto da despensa, das marmitas e da lista do mercado, sem desperdício e sem correria.",
+        "",
+        "É só tocar no link para entrar:",
+        link,
+        "",
+        "Quando o app pedir, use o código da família que eu te passar.",
+        quemConvida ? `— ${quemConvida}` : "",
+    ]
+        .filter((l, i, arr) => !(l === "" && i === arr.length - 1))
+        .join("\n")
+        .trim();
+}
+function linkWhatsAppPara(texto, contato) {
+    const c = normalizarCredencial(contato);
+    const fone = c && !c.includes("@") ? c : "";
+    return `https://wa.me/${fone}?text=${encodeURIComponent(texto)}`;
+}
+function lerConviteDaUrl() {
+    try {
+        const q = new URLSearchParams(window.location.search);
+        const id = q.get("familia");
+        if (!id || !/^fam-[a-z0-9]{12,40}$/.test(id))
+            return null;
+        return { familiaId: id, servidor: normalizarUrlServidor(q.get("s") || ""), membroId: q.get("m") || null };
+    }
+    catch {
+        return null;
+    }
+}
+function limparUrlConvite() {
+    try {
+        window.history.replaceState(null, "", window.location.pathname);
+    }
+    catch {
+    }
+}
+async function chamarFamilia(servidor, rota, corpo) {
+    if (!servidor)
+        throw new Error("Falta o endereço do servidor da casa.");
+    let resp;
+    try {
+        resp = await fetch(`${servidor}${rota}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(corpo),
+            cache: "no-store",
+        });
+    }
+    catch {
+        const e = new Error("Sem conexão com o servidor da casa.");
+        e.status = 0;
+        throw e;
+    }
+    let dados = {};
+    try {
+        dados = await resp.json();
+    }
+    catch {
+        dados = {};
+    }
+    if (!resp.ok) {
+        const e = new Error(dados.erro || `Erro ${resp.status}`);
+        e.status = resp.status;
+        throw e;
+    }
+    return dados;
+}
+function familiaLer(familia, rev = 0) {
+    return chamarFamilia(servidorDaFamilia(familia), "/familia/ler", {
+        familiaId: familia.id,
+        codigo: familia.codigo || FAMILIA_CODIGO_ENTRADA,
+        rev,
+    });
+}
+function familiaSincronizar(familia, db) {
+    return chamarFamilia(servidorDaFamilia(familia), "/familia/sincronizar", {
+        familiaId: familia.id,
+        codigo: familia.codigo || FAMILIA_CODIGO_ENTRADA,
+        db: bancoParaServidorSync(db),
+    });
+}
+function familiaEntrar(servidor, credencial, senha) {
+    return chamarFamilia(normalizarUrlServidor(servidor), "/familia/entrar", { credencial, senha });
+}
+function mensagemErroFamilia(e) {
+    if (!e)
+        return "Não deu certo agora. Tente de novo.";
+    if (e.status === 0)
+        return "Sem internet ou servidor fora do ar. Tente de novo em instantes.";
+    if (e.status === 401)
+        return "Código ou senha incorretos.";
+    if (e.status === 404)
+        return "Essa família ainda não está no servidor. Peça para quem convidou abrir o Rende! com internet.";
+    if (e.status === 429)
+        return "Muitas tentativas hoje. Tente de novo amanhã.";
+    return e.message || "Não deu certo agora. Tente de novo.";
+}
 function normalizeDatabase(raw) {
     const base = createInitialDatabase();
     const db = { ...base, ...(raw || {}) };
@@ -2762,7 +3117,8 @@ function ordenarReceitasParaCasa({ receitas = [], estoque = [], restricoes = [],
     return entradas.sort((a, b) => b.score - a.score || parseTempoMin(a.receita.tempo) - parseTempoMin(b.receita.tempo));
 }
 function criarFavoritaDaReceita(rec) {
-    const copia = JSON.parse(JSON.stringify(rec));
+    const { criadoPor: _c, feitaPor: _f, feitaEm: _e, _ts: _t, ...resto } = rec;
+    const copia = JSON.parse(JSON.stringify(resto));
     return { ...copia, origemId: rec.id, salvaEm: hojeISO() };
 }
 const STOP_RECEITA = ["com", "sem", "para", "por", "uma", "uns", "umas", "aos", "das", "dos", "nas", "nos", "que", "ate"];
@@ -3578,6 +3934,16 @@ function EscolhaCocaoGas({ modoCoccao, tipoGas, onChange }) {
                 react_1.default.createElement("button", { type: "button", "aria-pressed": tipoGas === "botijao", onClick: () => onChange({ modoCoccao: "gas", tipoGas: "botijao" }), className: `${classeChipValor(tipoGas === "botijao")} text-center` }, "Botij\u00E3o"),
                 react_1.default.createElement("button", { type: "button", "aria-pressed": tipoGas === "encanado", onClick: () => onChange({ modoCoccao: "gas", tipoGas: "encanado" }), className: `${classeChipValor(tipoGas === "encanado")} text-center` }, "G\u00E1s encanado (da rede)"))))));
 }
+const FamiliaContext = react_1.default.createContext({ membros: [], ativoId: null, mostrarSelos: false });
+function SeloAutor({ membroId, posicao = "-top-2 -right-2", tamanho = "w-6 h-6 text-sm" }) {
+    const ctx = react_1.default.useContext(FamiliaContext);
+    if (!membroId || !ctx || !ctx.mostrarSelos)
+        return null;
+    const m = (ctx.membros || []).find((x) => x.id === membroId);
+    if (!m)
+        return null;
+    return (react_1.default.createElement("span", { title: `Por ${m.nome}`, "aria-label": `Por ${m.nome}`, className: `absolute ${posicao} ${tamanho} z-10 rounded-full bg-white border border-[#DDD8CC] shadow-xs flex items-center justify-center leading-none pointer-events-none` }, emojiDoMembro(m)));
+}
 function Modal({ open, onClose, title, subtitle, children, maxWidth = "max-w-lg" }) {
     if (!open)
         return null;
@@ -4001,7 +4367,7 @@ const RESTRICOES_SUGERIDAS = [
 ];
 const RENDA_SUGERIDAS = [1500, 2500, 4000, 6000, 8000];
 const PERCENTUAIS_MERCADO = [15, 20, 25];
-const FORM_PESSOA_VAZIO = { nome: "", pet: false, modoIdade: false, nasc: { dia: "", mes: "", ano: "" }, idade: "", unidade: "anos", nivel: null };
+const FORM_PESSOA_VAZIO = { nome: "", pet: false, modoIdade: false, nasc: { dia: "", mes: "", ano: "" }, idade: "", unidade: "anos", nivel: null, contato: "" };
 const TITULOS_BOAS_VINDAS = {
     1: "Me conte sobre sua família",
     2: "Quanto a casa costuma gastar com mercado?",
@@ -4145,7 +4511,125 @@ function ConviteAceitar({ membro, nomeCasa, onAceitar, onFechar }) {
             react_1.default.createElement("button", { type: "button", onClick: onFechar, className: "px-4 py-2 rounded-xl text-xs font-semibold text-[#6B7A5E]" }, "Agora n\u00E3o"),
             react_1.default.createElement("button", { type: "submit", className: "px-5 py-2 rounded-xl bg-[#2D5016] hover:bg-[#4A7C2F] text-white text-xs font-bold" }, "Aceitar e entrar"))));
 }
-function BoasVindas({ onConcluir }) {
+function TelaEntrarFamilia({ modo = "convite", convite = null, temDadosLocais = false, onEntrar, onCancelar }) {
+    const [etapa, setEtapa] = (0, react_1.useState)("codigo");
+    const [codigo, setCodigo] = (0, react_1.useState)("");
+    const [credencial, setCredencial] = (0, react_1.useState)("");
+    const [senha, setSenha] = (0, react_1.useState)("");
+    const [servidor, setServidor] = (0, react_1.useState)(() => (convite && convite.servidor) || servidorDaFamilia(null));
+    const [carregando, setCarregando] = (0, react_1.useState)(false);
+    const [erro, setErro] = (0, react_1.useState)("");
+    const [familiaLida, setFamiliaLida] = (0, react_1.useState)(null);
+    const [membroId, setMembroId] = (0, react_1.useState)((convite && convite.membroId) || null);
+    const [contato, setContato] = (0, react_1.useState)("");
+    const perfil = familiaLida
+        ? (familiaLida.db.perfis || []).find((p) => p.id === familiaLida.db.perfilAtivoId) || (familiaLida.db.perfis || [])[0]
+        : null;
+    const pessoas = perfil ? pessoasDaCasa(perfil) : [];
+    const escolhido = pessoas.find((m) => m.id === membroId) || null;
+    const precisaContato = !!escolhido && !normalizarCredencial(escolhido.contato);
+    const pedirServidor = !servidorDaFamilia(null) && !(convite && convite.servidor);
+    const validarCodigo = async (e) => {
+        e.preventDefault();
+        setErro("");
+        if (!codigo.trim())
+            return setErro("Digite o código da família.");
+        setCarregando(true);
+        try {
+            const familia = { id: convite.familiaId, servidorUrl: servidor, codigo: codigo.trim() };
+            const r = await familiaLer(familia, 0);
+            if (!r.db)
+                throw new Error("A família veio vazia. Tente de novo.");
+            setFamiliaLida({ db: r.db, rev: r.rev, familia });
+            setEtapa("quem");
+        }
+        catch (er) {
+            setErro(mensagemErroFamilia(er));
+        }
+        setCarregando(false);
+    };
+    const entrarNaFamilia = (e) => {
+        e.preventDefault();
+        setErro("");
+        if (!escolhido)
+            return setErro("Toque no seu nome para continuar.");
+        if (precisaContato && !normalizarCredencial(contato))
+            return setErro("Confira o celular (com DDD) ou o e-mail.");
+        onEntrar({
+            db: familiaLida.db,
+            rev: familiaLida.rev,
+            familia: { ...familiaLida.familia, membroId: escolhido.id },
+            membroId: escolhido.id,
+            contato: precisaContato ? contato.trim() : null,
+        });
+    };
+    const entrarComConta = async (e) => {
+        e.preventDefault();
+        setErro("");
+        if (!normalizarCredencial(credencial))
+            return setErro("Confira o celular (com DDD) ou o e-mail.");
+        if (!senha.trim())
+            return setErro("Digite a senha.");
+        if (!normalizarUrlServidor(servidor))
+            return setErro("Falta o endereço do servidor da casa.");
+        setCarregando(true);
+        try {
+            const r = await familiaEntrar(servidor, credencial, senha.trim());
+            onEntrar({
+                db: r.db,
+                rev: r.rev,
+                familia: { id: r.familiaId, servidorUrl: normalizarUrlServidor(servidor), codigo: senha.trim(), membroId: r.membroId },
+                membroId: r.membroId,
+                contato: null,
+            });
+        }
+        catch (er) {
+            setErro(mensagemErroFamilia(er));
+        }
+        setCarregando(false);
+    };
+    const campo = "mt-1 w-full px-3.5 py-2.5 rounded-xl border border-[#DDD8CC] text-sm bg-white focus:outline-hidden focus:border-[#2D5016]";
+    const botaoPrincipal = "w-full py-3 rounded-xl bg-[#2D5016] hover:bg-[#4A7C2F] disabled:opacity-50 text-white text-sm font-bold";
+    return (react_1.default.createElement("div", { className: "max-w-md mx-auto px-4 py-10 space-y-6" },
+        react_1.default.createElement("div", { className: "text-center space-y-2" },
+            react_1.default.createElement("p", { className: "text-4xl" }, "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67"),
+            react_1.default.createElement("h1", { className: "font-serif-editorial text-2xl font-extrabold text-[#2D5016]" }, modo === "conta" ? "Entrar na minha família" : etapa === "quem" && perfil ? `Família ${perfil.nome}` : "Você foi convidado(a)!"),
+            react_1.default.createElement("p", { className: "text-sm text-[#6B7A5E]" }, modo === "conta"
+                ? "Use o celular ou e-mail cadastrado na família."
+                : etapa === "quem"
+                    ? "Quem é você nesta casa?"
+                    : "Alguém da sua família te chamou para o Rende!. Digite o código que essa pessoa te passou.")),
+        modo === "conta" && (react_1.default.createElement("form", { onSubmit: entrarComConta, className: "p-4 rounded-2xl bg-white border border-[#DDD8CC] space-y-4" },
+            react_1.default.createElement("label", { className: "block text-xs font-semibold" },
+                "Celular ou e-mail",
+                react_1.default.createElement("input", { value: credencial, onChange: (e) => setCredencial(e.target.value), autoComplete: "username", placeholder: "(11) 98765-4321 ou nome@email.com", className: campo })),
+            react_1.default.createElement("label", { className: "block text-xs font-semibold" },
+                "Senha",
+                react_1.default.createElement("input", { type: "password", inputMode: "numeric", value: senha, onChange: (e) => setSenha(e.target.value), autoComplete: "current-password", placeholder: "Por enquanto \u00E9 o c\u00F3digo da fam\u00EDlia", className: campo })),
+            pedirServidor && (react_1.default.createElement("label", { className: "block text-xs font-semibold" },
+                "Endere\u00E7o do servidor da casa",
+                react_1.default.createElement("input", { value: servidor, onChange: (e) => setServidor(e.target.value), placeholder: "rende-ia.seunome.workers.dev", className: campo }))),
+            react_1.default.createElement("button", { type: "submit", disabled: carregando, className: botaoPrincipal }, carregando ? "Entrando…" : "Entrar"))),
+        modo === "convite" && etapa === "codigo" && (react_1.default.createElement("form", { onSubmit: validarCodigo, className: "p-4 rounded-2xl bg-white border border-[#DDD8CC] space-y-4" },
+            react_1.default.createElement("label", { className: "block text-xs font-semibold" },
+                "C\u00F3digo da fam\u00EDlia",
+                react_1.default.createElement("input", { autoFocus: true, inputMode: "numeric", maxLength: 8, value: codigo, onChange: (e) => setCodigo(e.target.value.replace(/\s/g, "")), placeholder: "0000", className: `${campo} text-center text-2xl tracking-[0.4em] font-bold` })),
+            react_1.default.createElement("button", { type: "submit", disabled: carregando, className: botaoPrincipal }, carregando ? "Conferindo…" : "Continuar"))),
+        modo === "convite" && etapa === "quem" && (react_1.default.createElement("form", { onSubmit: entrarNaFamilia, className: "p-4 rounded-2xl bg-white border border-[#DDD8CC] space-y-4" },
+            react_1.default.createElement("div", { className: "grid grid-cols-3 gap-3" }, pessoas.map((m) => (react_1.default.createElement("button", { key: m.id, type: "button", onClick: () => setMembroId(m.id), "aria-pressed": membroId === m.id, className: `p-3 rounded-xl border flex flex-col items-center gap-1 ${membroId === m.id ? "border-[#2D5016] bg-[#EDF5E8]" : "border-[#DDD8CC] bg-white"}` },
+                react_1.default.createElement("span", { className: "text-3xl" }, emojiDoMembro(m)),
+                react_1.default.createElement("span", { className: "text-xs font-semibold truncate max-w-full" }, m.nome),
+                react_1.default.createElement("span", { className: "text-[10px] text-[#6B7A5E]" }, (NIVEIS_ACESSO[nivelDe(m)] || { rotulo: "" }).rotulo))))),
+            precisaContato && (react_1.default.createElement("label", { className: "block text-xs font-semibold" },
+                "Seu celular ou e-mail",
+                react_1.default.createElement("input", { value: contato, onChange: (e) => setContato(e.target.value), placeholder: "(11) 98765-4321 ou nome@email.com", className: campo }),
+                react_1.default.createElement("span", { className: "block mt-1 font-normal text-[11px] text-[#6B7A5E]" }, "Serve para entrar de novo em outro aparelho."))),
+            temDadosLocais && (react_1.default.createElement("p", { className: "text-[11px] p-3 rounded-xl bg-[#FDF3E6] border border-[#F2C98A] text-[#1A1F16]" }, "Os dados que j\u00E1 est\u00E3o neste aparelho ser\u00E3o trocados pelos da fam\u00EDlia. Se quiser guardar, cancele e fa\u00E7a uma c\u00F3pia de seguran\u00E7a antes.")),
+            react_1.default.createElement("button", { type: "submit", className: botaoPrincipal }, "Entrar na fam\u00EDlia"))),
+        erro && (react_1.default.createElement("p", { role: "alert", className: "text-xs font-semibold text-[#C0392B] text-center" }, erro)),
+        react_1.default.createElement("button", { type: "button", onClick: onCancelar, className: "w-full text-xs font-semibold text-[#6B7A5E] underline" }, modo === "conta" ? "Voltar" : "Agora não")));
+}
+function BoasVindas({ onConcluir, onEntrarComConta = null }) {
     const [etapa, setEtapa] = (0, react_1.useState)(1);
     const [erro, setErro] = (0, react_1.useState)("");
     const [nomeCasa, setNomeCasa] = (0, react_1.useState)("");
@@ -4158,6 +4642,9 @@ function BoasVindas({ onConcluir }) {
     const [cocao, setCocao] = (0, react_1.useState)({ modoCoccao: null, tipoGas: null });
     const [despensa, setDespensa] = (0, react_1.useState)(() => ITENS_BASICOS_CASA.map((nome) => novoItemDespensa(CATALOGO_ITENS_COMUNS.find((c) => c.nome === nome))));
     const [rascunhoItem, setRascunhoItem] = (0, react_1.useState)("");
+    const [editandoId, setEditandoId] = (0, react_1.useState)(null);
+    const [familiaRascunho, setFamiliaRascunho] = (0, react_1.useState)(null);
+    const formPessoaRef = (0, react_1.useRef)(null);
     const rendaNum = Number(String(rendaTxt).replace(",", ".")) || 0;
     const teto = rendaNum > 0 ? Math.max(100, Math.ceil(rendaNum / 50) * 50) : 3000;
     const gastoAtual = Math.min(gasto, teto);
@@ -4191,6 +4678,7 @@ function BoasVindas({ onConcluir }) {
         restricoesAlimentares: temRestricao ? restricoes : [],
         modoCoccao: cocao.modoCoccao || "gas",
         tipoGas: cocao.modoCoccao === "gas" ? cocao.tipoGas || "botijao" : null,
+        familia: familiaRascunho,
     });
     const adicionarPessoa = (e) => {
         e.preventDefault();
@@ -4211,12 +4699,36 @@ function BoasVindas({ onConcluir }) {
         else {
             return setErro('Confira a data de nascimento. Se não souber, toque em "Não sei a data" e escreva a idade.');
         }
+        const contato = form.pet ? "" : String(form.contato || "").trim();
+        const cred = normalizarCredencial(contato);
+        if (contato && !cred)
+            return setErro("Confira o celular (com DDD) ou o e-mail.");
+        if (cred && membros.some((m) => m.id !== editandoId && normalizarCredencial(m.contato) === cred)) {
+            return setErro("Esse celular ou e-mail já está com outra pessoa da casa.");
+        }
+        if (editandoId) {
+            setMembros((prev) => prev.map((m) => m.id === editandoId
+                ? {
+                    ...m,
+                    nome: form.nome.trim(),
+                    nascimento: null,
+                    ...dados,
+                    contato,
+                    funcoes: form.pet ? ["pet"] : (m.funcoes || []).filter((f) => f !== "pet"),
+                    nivelAcesso: form.pet ? "visualizador" : form.nivel || nivelPadrao({ ...dados, funcoes: [] }),
+                }
+                : m));
+            setEditandoId(null);
+            setForm(FORM_PESSOA_VAZIO);
+            return;
+        }
         setMembros((prev) => [
             ...prev,
             {
                 id: `mem-${Date.now()}-${prev.length}`,
                 nome: form.nome.trim(),
                 ...dados,
+                contato,
                 tipo: null,
                 emoji: null,
                 funcoes: form.pet ? ["pet"] : [],
@@ -4225,10 +4737,68 @@ function BoasVindas({ onConcluir }) {
         ]);
         setForm(FORM_PESSOA_VAZIO);
     };
-    const removerPessoa = (id) => setMembros((prev) => prev.filter((m) => m.id !== id));
+    const editarPessoa = (m) => {
+        const pet = (m.funcoes || []).includes("pet");
+        setErro("");
+        setEditandoId(m.id);
+        setForm({
+            nome: m.nome || "",
+            pet,
+            modoIdade: !pet && !m.nascimento,
+            nasc: partesNascimento(m.nascimento),
+            idade: m.nascimento || m.idade === null || m.idade === undefined ? "" : String(m.idade),
+            unidade: m.idadeUnidade || "anos",
+            nivel: m.nivelAcesso || null,
+            contato: m.contato || "",
+        });
+        try {
+            if (formPessoaRef.current)
+                formPessoaRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        catch {
+        }
+    };
+    const cancelarEdicao = () => {
+        setEditandoId(null);
+        setForm(FORM_PESSOA_VAZIO);
+        setErro("");
+    };
+    const removerPessoa = (id) => {
+        setMembros((prev) => prev.filter((m) => m.id !== id));
+        if (id === editandoId)
+            cancelarEdicao();
+    };
+    const convidarPessoa = (m) => {
+        const servidor = servidorDaFamilia(familiaRascunho);
+        if (!servidor) {
+            return setErro("Para mandar convites, o app precisa do servidor da casa. Dá para convidar depois, em Casa & Backup.");
+        }
+        const fam = familiaRascunho || { id: novoIdFamilia(), servidorUrl: servidor, codigo: FAMILIA_CODIGO_ENTRADA };
+        if (!familiaRascunho)
+            setFamiliaRascunho(fam);
+        const quem = membros.find((x) => x.id === idCriadorPrevio);
+        const texto = textoConviteFamilia({
+            nome: m.nome,
+            nomeCasa: nomeCasa.trim(),
+            quemConvida: quem ? quem.nome : "",
+            link: linkConviteFamilia(fam, m.id),
+        });
+        try {
+            window.open(linkWhatsAppPara(texto, m.contato), "_blank", "noopener");
+        }
+        catch {
+        }
+        setMembros((prev) => prev.map((x) => (x.id === m.id ? { ...x, convite: { status: "pendente", criadoEm: new Date().toISOString() } } : x)));
+    };
     const avancarFamilia = () => {
         if (pessoasReais.length === 0)
             return setErro("Cadastre pelo menos uma pessoa da casa para continuar. Pets não contam aqui.");
+        if (editandoId)
+            return setErro("Salve ou cancele a edição antes de continuar.");
+        const criadorAtual = membros.find((m) => m.id === idCriadorPrevio);
+        if (criadorAtual && !normalizarCredencial(criadorAtual.contato)) {
+            return setErro(`Coloque o celular ou e-mail de ${criadorAtual.nome}. Serve para entrar no app em outro aparelho.`);
+        }
         irPara(2);
     };
     const avancarRestricoes = () => {
@@ -4305,6 +4875,9 @@ function BoasVindas({ onConcluir }) {
                 react_1.default.createElement("p", { className: "text-xs sm:text-sm text-[#6B7A5E]" }, SUBTITULOS_BOAS_VINDAS[etapa])),
             erro && (react_1.default.createElement("p", { role: "alert", className: "text-xs font-semibold text-[#C0392B] bg-[#FDECEA] border border-[#F5B7B1] rounded-xl px-3 py-2" }, erro)),
             etapa === 1 && (react_1.default.createElement("div", { key: "passo-1", className: "space-y-5 rende-entrar" },
+                onEntrarComConta && membros.length === 0 && (react_1.default.createElement("button", { type: "button", onClick: onEntrarComConta, className: "w-full p-3 rounded-2xl bg-white border border-[#DDD8CC] text-xs font-semibold text-[#2D5016] text-left" },
+                    "J\u00E1 faz parte de uma fam\u00EDlia no Rende!? ",
+                    react_1.default.createElement("span", { className: "underline" }, "Entrar com celular ou e-mail"))),
                 react_1.default.createElement("div", { "aria-live": "polite", className: "p-4 rounded-2xl bg-[#EDF5E8] border border-[#C3DEB0] text-sm font-semibold text-[#2D5016]" },
                     textoFamilia,
                     textoPets),
@@ -4314,20 +4887,37 @@ function BoasVindas({ onConcluir }) {
                 membros.length > 0 && (react_1.default.createElement("ul", { className: "space-y-2" }, membros.map((m) => {
                     const pet = (m.funcoes || []).includes("pet");
                     const tipo = classificarMembro(m);
-                    return (react_1.default.createElement("li", { key: m.id, className: "flex items-center gap-3 p-3 rounded-xl bg-white border border-[#DDD8CC]" },
-                        react_1.default.createElement("span", { className: "text-2xl shrink-0" }, pet ? "🐾" : TIPOS_MORADOR[tipo].emoji),
-                        react_1.default.createElement("div", { className: "min-w-0 flex-1" },
-                            react_1.default.createElement("p", { className: "text-sm font-bold truncate" }, m.nome),
-                            react_1.default.createElement("p", { className: "text-[11px] text-[#6B7A5E]" }, pet
-                                ? "Pet da casa"
-                                : `${TIPOS_MORADOR[tipo].rotulo} · ${formatarIdade(m)} · ${NIVEIS_ACESSO[m.id === idCriadorPrevio ? "admin" : m.nivelAcesso || nivelPadrao(m)].rotulo}`)),
-                        react_1.default.createElement("button", { type: "button", onClick: () => removerPessoa(m.id), "aria-label": `Remover ${m.nome}`, className: "p-2 rounded-full hover:bg-[#FDECEA] text-[#6B7A5E]" },
-                            react_1.default.createElement(lucide_react_1.X, { className: "w-3.5 h-3.5" }))));
+                    return (react_1.default.createElement("li", { key: m.id, className: `p-3 rounded-xl bg-white border space-y-2 ${editandoId === m.id ? "border-[#2D5016]" : "border-[#DDD8CC]"}` },
+                        react_1.default.createElement("div", { className: "flex items-center gap-3" },
+                            react_1.default.createElement("span", { className: "text-2xl shrink-0" }, pet ? "🐾" : TIPOS_MORADOR[tipo].emoji),
+                            react_1.default.createElement("div", { className: "min-w-0 flex-1" },
+                                react_1.default.createElement("p", { className: "text-sm font-bold truncate" }, m.nome),
+                                react_1.default.createElement("p", { className: "text-[11px] text-[#6B7A5E]" }, pet
+                                    ? "Pet da casa"
+                                    : `${TIPOS_MORADOR[tipo].rotulo} · ${formatarIdade(m)} · ${NIVEIS_ACESSO[m.id === idCriadorPrevio ? "admin" : m.nivelAcesso || nivelPadrao(m)].rotulo}`)),
+                            react_1.default.createElement("button", { type: "button", onClick: () => editarPessoa(m), "aria-label": `Editar ${m.nome}`, title: "Editar", className: "p-2 rounded-full hover:bg-[#EDF5E8] text-[#2D5016]" },
+                                react_1.default.createElement(lucide_react_1.Edit3, { className: "w-3.5 h-3.5" })),
+                            react_1.default.createElement("button", { type: "button", onClick: () => removerPessoa(m.id), "aria-label": `Remover ${m.nome}`, className: "p-2 rounded-full hover:bg-[#FDECEA] text-[#6B7A5E]" },
+                                react_1.default.createElement(lucide_react_1.X, { className: "w-3.5 h-3.5" }))),
+                        !pet && m.contato && react_1.default.createElement("p", { className: "text-[11px] text-[#6B7A5E] pl-11 truncate" },
+                            "Acesso: ",
+                            m.contato),
+                        !pet && m.id !== idCriadorPrevio && tipo !== "bebê" && (react_1.default.createElement("button", { type: "button", onClick: () => convidarPessoa(m), className: "w-full py-2 rounded-lg bg-[#E9F9EF] border border-[#25D366] text-[#128C4A] text-[11px] font-bold" }, m.convite ? "Reenviar convite no WhatsApp" : "Convidar no WhatsApp"))));
                 }))),
-                react_1.default.createElement("form", { onSubmit: adicionarPessoa, className: "p-4 rounded-2xl bg-[#FDF8F0] border border-[#DDD8CC] space-y-4" },
+                react_1.default.createElement("form", { ref: formPessoaRef, onSubmit: adicionarPessoa, className: "p-4 rounded-2xl bg-[#FDF8F0] border border-[#DDD8CC] space-y-4" },
+                    editandoId && react_1.default.createElement("p", { className: "text-xs font-bold text-[#2D5016]" },
+                        "Editando ",
+                        (membros.find((x) => x.id === editandoId) || {}).nome),
                     react_1.default.createElement("label", { className: "block text-xs font-semibold" },
                         form.pet ? "Nome do pet" : "Quem é?",
                         react_1.default.createElement("input", { type: "text", value: form.nome, onChange: (e) => setForm({ ...form, nome: e.target.value }), placeholder: form.pet ? "Ex.: Thor" : "Nome ou apelido", className: "mt-1 w-full px-3 py-2.5 rounded-xl border border-[#DDD8CC] text-sm bg-white focus:outline-hidden focus:border-[#2D5016]" })),
+                    !form.pet && (react_1.default.createElement("label", { className: "block text-xs font-semibold" },
+                        "Celular ou e-mail",
+                        react_1.default.createElement("input", { type: "text", inputMode: "email", autoComplete: "off", value: form.contato, onChange: (e) => setForm({ ...form, contato: e.target.value }), placeholder: "(11) 98765-4321 ou nome@email.com", className: "mt-1 w-full px-3 py-2.5 rounded-xl border border-[#DDD8CC] text-sm bg-white focus:outline-hidden focus:border-[#2D5016]" }),
+                        react_1.default.createElement("span", { className: "block mt-1 font-normal text-[11px] text-[#6B7A5E]" },
+                            "Serve para entrar no app em outro aparelho. Obrigat\u00F3rio para quem cuida da casa; para os outros, \u00E9 opcional. A senha, por enquanto, \u00E9 o c\u00F3digo da fam\u00EDlia (",
+                            FAMILIA_CODIGO_ENTRADA,
+                            ")."))),
                     react_1.default.createElement("label", { className: "flex items-center gap-2 text-xs text-[#6B7A5E] cursor-pointer" },
                         react_1.default.createElement("input", { type: "checkbox", checked: form.pet, onChange: (e) => setForm({ ...form, pet: e.target.checked }), className: "w-4 h-4 accent-[#2D5016]" }),
                         "\u00C9 um pet da casa (aparece no consumo de ra\u00E7\u00E3o)"),
@@ -4344,7 +4934,8 @@ function BoasVindas({ onConcluir }) {
                                     idadeUnidade: form.unidade,
                                     funcoes: [],
                                 })].rotulo}.` }))),
-                    react_1.default.createElement("button", { type: "submit", className: "w-full py-2.5 rounded-xl bg-white border border-[#2D5016] text-[#2D5016] text-xs font-bold hover:bg-[#EDF5E8]" }, "+ Adicionar \u00E0 fam\u00EDlia")),
+                    react_1.default.createElement("button", { type: "submit", className: "w-full py-2.5 rounded-xl bg-white border border-[#2D5016] text-[#2D5016] text-xs font-bold hover:bg-[#EDF5E8]" }, editandoId ? "Salvar alterações" : "+ Adicionar à família"),
+                    editandoId && (react_1.default.createElement("button", { type: "button", onClick: cancelarEdicao, className: "w-full text-xs font-semibold text-[#6B7A5E] underline" }, "Cancelar edi\u00E7\u00E3o"))),
                 react_1.default.createElement("button", { type: "button", onClick: avancarFamilia, className: `w-full py-3 rounded-xl bg-[#2D5016] hover:bg-[#4A7C2F] text-white text-sm font-bold` }, "Continuar"))),
             etapa === 2 && (react_1.default.createElement("div", { key: "passo-2", className: "space-y-5 rende-entrar" },
                 react_1.default.createElement("div", { className: "space-y-2" },
@@ -4946,7 +5537,7 @@ function GasBotijaoCard({ gas, setGas, notify, podeGastos = true, tipoGas = "bot
                 react_1.default.createElement("button", { type: "submit", className: "w-full px-4 py-2.5 rounded-xl bg-[#2D5016] hover:bg-[#4A7C2F] text-white text-xs font-bold" }, encanado ? "Salvar conta" : "Salvar compra")))));
 }
 function InicioTab({ perfilAtivo, estoque, marmitas, receitas, centroCustos, gasBotijao, setGasBotijao, notify, analiseIA, onRunAudit, loadingAudit, onConsumeQuick, onNavigateToCook, onRegisterMissingItem, onAddAllRupturaToMarket, onGoToTab, listaCompras = [], compras = [], podeGastos = true, podeConferir = true, onConfirmarConsumo = () => { }, setEstoque = () => { }, onAddToMarket = () => { }, podeDespensa = true, }) {
-    var _d, _e;
+    var _d, _g;
     const [missingModal, setMissingModal] = (0, react_1.useState)(false);
     const [missingNome, setMissingNome] = (0, react_1.useState)("");
     const [missingCat, setMissingCat] = (0, react_1.useState)("Mercearia & Granel");
@@ -4977,7 +5568,7 @@ function InicioTab({ perfilAtivo, estoque, marmitas, receitas, centroCustos, gas
     const radarPeps = (0, react_1.useMemo)(() => {
         return [...estoque]
             .filter((i) => Number(i.quantidade) > 0 && i.validadeDias !== null && Number(i.validadeDias) <= PEPS_LIMITE_RADAR)
-            .sort((a, b) => { var _d, _e; return ((_d = a.validadeDias) !== null && _d !== void 0 ? _d : 999) - ((_e = b.validadeDias) !== null && _e !== void 0 ? _e : 999); })
+            .sort((a, b) => { var _d, _g; return ((_d = a.validadeDias) !== null && _d !== void 0 ? _d : 999) - ((_g = b.validadeDias) !== null && _g !== void 0 ? _g : 999); })
             .slice(0, 5);
     }, [estoque]);
     const { sugestoesRadar, semReceitaRadar } = (0, react_1.useMemo)(() => {
@@ -5200,7 +5791,7 @@ function InicioTab({ perfilAtivo, estoque, marmitas, receitas, centroCustos, gas
                         a))))),
                 react_1.default.createElement("div", { className: "p-4 rounded-xl bg-[#FDF8F0] border border-[#DDD8CC] space-y-1.5" },
                     react_1.default.createElement("h4", { className: "text-xs font-bold text-[#2D5016]" }, "\uD83D\uDC76 No prato das crian\u00E7as"),
-                    react_1.default.createElement("ul", { className: "space-y-1 text-xs text-[#1A1F16]" }, (_e = analiseIA.dicasNutricaoCriancas) === null || _e === void 0 ? void 0 : _e.map((d, idx) => (react_1.default.createElement("li", { key: idx },
+                    react_1.default.createElement("ul", { className: "space-y-1 text-xs text-[#1A1F16]" }, (_g = analiseIA.dicasNutricaoCriancas) === null || _g === void 0 ? void 0 : _g.map((d, idx) => (react_1.default.createElement("li", { key: idx },
                         "\u2022 ",
                         d))))))) : (react_1.default.createElement("div", { className: "p-4 rounded-xl bg-[#FDF8F0] border border-dashed border-[#DDD8CC] text-xs text-[#6B7A5E] text-center" },
                 "Toque em ",
@@ -5531,13 +6122,14 @@ function DespensaVozTab({ estoque, setEstoque, initialFilter = "todos", initialA
             const isRepor = Number(item.quantidade) <= Number(item.estoqueMinimo);
             const peps = getPepsBadge(item.validadeDias);
             const isChecked = !!checkedPrevio[item.id];
-            return (react_1.default.createElement("div", { key: item.id, className: `bg-white rounded-2xl p-4 border transition-all flex flex-col justify-between gap-3 ${isChecked
+            return (react_1.default.createElement("div", { key: item.id, className: `relative bg-white rounded-2xl p-4 border transition-all flex flex-col justify-between gap-3 ${isChecked
                     ? "border-[#4A7C2F] bg-[#EDF5E8]/30"
                     : Number(item.quantidade) === 0
                         ? "border-[#C0392B] bg-[#FDECEA]/20"
                         : isRepor
                             ? "border-[#F2C98A]"
                             : "border-[#DDD8CC]"}` },
+                react_1.default.createElement(SeloAutor, { membroId: item.criadoPor }),
                 react_1.default.createElement("div", null,
                     react_1.default.createElement("div", { className: "flex items-start justify-between gap-2" },
                         react_1.default.createElement("div", { className: "flex items-start gap-2 min-w-0" },
@@ -5630,11 +6222,12 @@ function DespensaVozTab({ estoque, setEstoque, initialFilter = "todos", initialA
                     react_1.default.createElement("button", { type: "button", onClick: () => setItemModalOpen(false), className: "px-4 py-2 rounded-xl text-xs font-semibold text-[#6B7A5E]" }, "Cancelar"),
                     react_1.default.createElement("button", { type: "submit", className: "px-5 py-2 rounded-xl bg-[#2D5016] text-white text-xs font-bold" }, "Salvar Item"))))));
 }
-function CartaReceitaCozinha({ entrada, favorita, podeCozinhar, onAbrir, onFavoritar }) {
-    var _d, _e;
+function CartaReceitaCozinha({ entrada, favorita, podeCozinhar, onAbrir, onFavoritar, autorId = null }) {
+    var _d, _g;
     const { receita: rec, faltando, incertos, conflitos, tudoEmCasa, urgentes } = entrada;
     const resumo = (lista) => lista.slice(0, 2).join(", ") + (lista.length > 2 ? ` e mais ${lista.length - 2}` : "");
-    return (react_1.default.createElement("div", { className: "rounded-2xl bg-[#FDF8F0] border border-[#DDD8CC] p-4 flex flex-col justify-between gap-4" },
+    return (react_1.default.createElement("div", { className: "relative rounded-2xl bg-[#FDF8F0] border border-[#DDD8CC] p-4 flex flex-col justify-between gap-4" },
+        react_1.default.createElement(SeloAutor, { membroId: autorId, posicao: "-top-2 -left-2" }),
         react_1.default.createElement("div", { className: "space-y-2.5" },
             react_1.default.createElement("div", { className: "flex items-start justify-between gap-2" },
                 react_1.default.createElement("div", { className: "flex flex-wrap items-center gap-1.5 min-w-0" },
@@ -5672,8 +6265,8 @@ function CartaReceitaCozinha({ entrada, favorita, podeCozinhar, onAbrir, onFavor
                     _d.adultos),
                 react_1.default.createElement("div", { className: "p-2 rounded-lg bg-white border border-[#EAE4D9]" },
                     react_1.default.createElement("strong", null, "\uD83D\uDC76 Beb\u00EA (1a6m):"),
-                    " ", (_e = rec.adaptacoes) === null || _e === void 0 ? void 0 :
-                    _e.bebe1a6m))),
+                    " ", (_g = rec.adaptacoes) === null || _g === void 0 ? void 0 :
+                    _g.bebe1a6m))),
         react_1.default.createElement("button", { type: "button", onClick: () => onAbrir(rec), className: "w-full py-2.5 rounded-xl bg-[#2D5016] hover:bg-[#4A7C2F] text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs" },
             react_1.default.createElement(lucide_react_1.Play, { className: "w-3.5 h-3.5" }),
             " Cozinhar passo a passo")));
@@ -5686,6 +6279,7 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
     const [producaoAberta, setProducaoAberta] = (0, react_1.useState)(false);
     const [modalNovaReceita, setModalNovaReceita] = (0, react_1.useState)(false);
     const [momentoFiltro, setMomentoFiltro] = (0, react_1.useState)("Todos");
+    const familiaCtx = react_1.default.useContext(FamiliaContext);
     const [visaoCozinha, setVisaoCozinha] = (0, react_1.useState)("casa");
     (0, react_1.useEffect)(() => {
         if (!focusRecipeId)
@@ -5912,6 +6506,10 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
             return notify(msgSemPermissao("cozinha"));
         if (!activeRecipe)
             return;
+        const quemFez = familiaCtx && familiaCtx.ativoId;
+        if (quemFez) {
+            setReceitas((prev) => prev.map((r) => (r.id === activeRecipe.id ? { ...r, feitaPor: quemFez, feitaEm: hojeISO() } : r)));
+        }
         const ingredientesDaReceita = activeRecipe.ingredientes || [];
         const planoBaixa = planoReceita({ ingredientes: ingredientesDaReceita, estoque, escala: scaleMultiplier });
         setEstoque((prev) => planoReceita({ ingredientes: ingredientesDaReceita, estoque: prev, escala: scaleMultiplier }).estoque);
@@ -6069,7 +6667,8 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
                 react_1.default.createElement("button", { type: "button", onClick: () => setProducaoAberta(true), className: "px-4 py-2 rounded-xl bg-white border border-[#2D5016] text-[#2D5016] hover:bg-[#EDF5E8] text-xs font-semibold flex items-center gap-1.5 self-start" },
                     react_1.default.createElement(lucide_react_1.Utensils, { className: "w-4 h-4" }),
                     " Planejar produ\u00E7\u00E3o")),
-            react_1.default.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5" }, marmitas.map((m) => (react_1.default.createElement("div", { key: m.id, className: "p-4 rounded-2xl bg-[#FDF8F0] border border-[#DDD8CC] flex flex-col justify-between gap-3" },
+            react_1.default.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5" }, marmitas.map((m) => (react_1.default.createElement("div", { key: m.id, className: "relative p-4 rounded-2xl bg-[#FDF8F0] border border-[#DDD8CC] flex flex-col justify-between gap-3" },
+                react_1.default.createElement(SeloAutor, { membroId: m.criadoPor }),
                 react_1.default.createElement("div", null,
                     react_1.default.createElement("div", { className: "flex items-center justify-between gap-2 mb-1" },
                         react_1.default.createElement(Badge, { variant: "blue" }, m.publico),
@@ -6117,7 +6716,7 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
                     restricoes.join(", "),
                     foco ? ` · foco do mês: ${foco}` : "",
                     "."))),
-            entradasFiltradas.length === 0 ? (react_1.default.createElement("p", { className: "text-xs text-[#6B7A5E] p-4 rounded-xl bg-[#FDF8F0] border border-[#DDD8CC]" }, mensagemVazia)) : (react_1.default.createElement("div", { className: "grid grid-cols-1 md:grid-cols-3 gap-4" }, entradasFiltradas.map((entrada) => (react_1.default.createElement(CartaReceitaCozinha, { key: entrada.receita.id, entrada: entrada, favorita: favoritaDe(entrada.receita.id), podeCozinhar: podeCozinhar, onAbrir: (rec) => {
+            entradasFiltradas.length === 0 ? (react_1.default.createElement("p", { className: "text-xs text-[#6B7A5E] p-4 rounded-xl bg-[#FDF8F0] border border-[#DDD8CC]" }, mensagemVazia)) : (react_1.default.createElement("div", { className: "grid grid-cols-1 md:grid-cols-3 gap-4" }, entradasFiltradas.map((entrada) => (react_1.default.createElement(CartaReceitaCozinha, { key: entrada.receita.id, entrada: entrada, favorita: favoritaDe(entrada.receita.id), autorId: visaoCozinha === "favoritas" ? entrada.receita.criadoPor : entrada.receita.feitaPor || entrada.receita.criadoPor, podeCozinhar: podeCozinhar, onAbrir: (rec) => {
                     setActiveRecipe(rec);
                     setScaleMultiplier(1);
                     setCompletedSteps({});
@@ -6351,7 +6950,8 @@ function BadgePrecoMercado({ precoAtual, hist }) {
 }
 function CardItemMercado({ item, nomeSimples, hist, nomeCompleto, resumo, aberto, onAbrir, onCarrinho, onPreco, onQtd, onNome, onExcluir, }) {
     var _d;
-    return (react_1.default.createElement("div", { className: `px-3 sm:px-4 py-3 ${item.noCarrinho ? "bg-[#EDF5E8]/40" : "bg-white"}` },
+    return (react_1.default.createElement("div", { className: `relative px-3 sm:px-4 py-3 ${item.noCarrinho ? "bg-[#EDF5E8]/40" : "bg-white"}` },
+        react_1.default.createElement(SeloAutor, { membroId: item.criadoPor, posicao: "top-1 left-1", tamanho: "w-5 h-5 text-[11px]" }),
         react_1.default.createElement("div", { className: "flex items-center gap-3" },
             react_1.default.createElement("button", { type: "button", role: "checkbox", "aria-checked": !!item.noCarrinho, "aria-label": `No carrinho: ${nomeSimples}`, onClick: onCarrinho, className: `w-7 h-7 rounded-full border-2 flex items-center justify-center shrink-0 active:scale-95 transition-all ${item.noCarrinho ? "bg-[#2D5016] border-[#2D5016] text-white" : "bg-white border-[#B9C4AE] hover:border-[#2D5016]"}` }, item.noCarrinho && react_1.default.createElement(lucide_react_1.Check, { className: "w-4 h-4" })),
             react_1.default.createElement("button", { type: "button", onClick: onAbrir, "aria-expanded": aberto, className: "min-w-0 flex-1 flex items-baseline gap-2 text-left" },
@@ -6444,10 +7044,10 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
         return () => stopCamera();
     }, []);
     (0, react_1.useEffect)(() => {
-        var _d, _e;
+        var _d, _g;
         if (cameraActive && videoRef.current && streamRef.current) {
             videoRef.current.srcObject = streamRef.current;
-            (_e = (_d = videoRef.current).play) === null || _e === void 0 ? void 0 : _e.call(_d).catch(() => { });
+            (_g = (_d = videoRef.current).play) === null || _g === void 0 ? void 0 : _g.call(_d).catch(() => { });
         }
     }, [cameraActive]);
     const lookupBarcode = (code) => {
@@ -7321,7 +7921,8 @@ function NotasFiscaisTab({ compras, setCompras, setEstoque, setCentroCustos, not
             react_1.default.createElement("h3", { className: "font-serif-editorial text-lg font-bold text-[#2D5016]" }, "Compras anteriores"),
             compras.map((nf) => {
                 const open = expandedNfId === nf.id;
-                return (react_1.default.createElement("div", { key: nf.id, className: "bg-white rounded-2xl border border-[#DDD8CC] overflow-hidden shadow-xs" },
+                return (react_1.default.createElement("div", { key: nf.id, className: "relative bg-white rounded-2xl border border-[#DDD8CC] overflow-hidden shadow-xs" },
+                    react_1.default.createElement(SeloAutor, { membroId: nf.criadoPor, posicao: "top-1.5 right-1.5", tamanho: "w-5 h-5 text-[11px]" }),
                     react_1.default.createElement("button", { onClick: () => setExpandedNfId(open ? null : nf.id), className: "w-full p-4 flex items-center justify-between gap-3 text-left hover:bg-[#FDF8F0]" },
                         react_1.default.createElement("div", { className: "min-w-0" },
                             react_1.default.createElement("div", { className: "flex items-center gap-2 flex-wrap" },
@@ -8060,6 +8661,64 @@ function CardSaudeAlimentar({ estoque = [], compras = [], ocultarTitulo = false 
                 react_1.default.createElement("p", { className: "text-xs font-bold text-[#1A1F16]" }, "Ultraprocessados encontrados (candidatos a trocar por algo caseiro):"),
                 react_1.default.createElement("div", { className: "flex flex-wrap gap-1.5" }, analise.listaUltra.map((nome) => (react_1.default.createElement("span", { key: nome, className: "px-2.5 py-0.5 rounded-full bg-white border border-[#F5B7B1] text-[11px] font-semibold text-[#C0392B]" }, nome))))))))));
 }
+function SecaoFamiliaConectada({ familia, perfil, usuarioAtivo, statusSync, podeGerenciar, onConectar, onSincronizar, onConvidar, onSair }) {
+    const [servidor, setServidor] = (0, react_1.useState)(() => servidorDaFamilia(familia));
+    const [confirmarSaida, setConfirmarSaida] = (0, react_1.useState)(false);
+    const pessoas = pessoasDaCasa(perfil).filter((m) => !usuarioAtivo || m.id !== usuarioAtivo.id);
+    const quando = statusSync && statusSync.em ? new Date(statusSync.em).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : null;
+    const statusTexto = !familia
+        ? ""
+        : statusSync.estado === "erro"
+            ? `Sem sincronizar agora: ${statusSync.erro}`
+            : statusSync.estado === "sincronizando"
+                ? "Sincronizando…"
+                : quando
+                    ? `Tudo em dia · última vez às ${quando}`
+                    : "Conectada. A primeira sincronização acontece em instantes.";
+    if (!familia) {
+        return (react_1.default.createElement("div", { className: "bg-white rounded-2xl p-4 sm:p-5 border border-[#DDD8CC] shadow-xs space-y-3" },
+            react_1.default.createElement("p", { className: "text-xs text-[#6B7A5E]" }, "Conecte a fam\u00EDlia para cada pessoa usar o Rende! no pr\u00F3prio celular, vendo a mesma despensa, receitas e lista do mercado."),
+            react_1.default.createElement("label", { className: "block text-xs font-semibold" },
+                "Endere\u00E7o do servidor da casa",
+                react_1.default.createElement("input", { value: servidor, onChange: (e) => setServidor(e.target.value), placeholder: "rende-ia.seunome.workers.dev", className: "mt-1 w-full px-3 py-2 rounded-xl border border-[#DDD8CC] text-xs focus:outline-hidden focus:border-[#2D5016]" })),
+            react_1.default.createElement("button", { type: "button", disabled: !podeGerenciar || !normalizarUrlServidor(servidor), onClick: () => onConectar(normalizarUrlServidor(servidor)), className: "px-4 py-2.5 rounded-xl bg-[#2D5016] disabled:opacity-40 text-white text-xs font-bold" }, "Conectar a fam\u00EDlia"),
+            !podeGerenciar && react_1.default.createElement("p", { className: "text-[11px] text-[#6B7A5E]" }, "S\u00F3 o admin da casa conecta a fam\u00EDlia.")));
+    }
+    return (react_1.default.createElement("div", { className: "bg-white rounded-2xl p-4 sm:p-5 border border-[#DDD8CC] shadow-xs space-y-4" },
+        react_1.default.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2" },
+            react_1.default.createElement("p", { className: `text-xs font-semibold ${statusSync.estado === "erro" ? "text-[#C0392B]" : "text-[#2D5016]"}` }, statusTexto),
+            react_1.default.createElement("button", { type: "button", onClick: onSincronizar, className: "px-3 py-1.5 rounded-xl border border-[#DDD8CC] text-xs font-bold flex items-center gap-1.5" },
+                react_1.default.createElement(lucide_react_1.RefreshCw, { className: "w-3.5 h-3.5" }),
+                " Sincronizar agora")),
+        usuarioAtivo && (react_1.default.createElement("p", { className: "text-xs text-[#6B7A5E]" },
+            "Neste aparelho: ",
+            react_1.default.createElement("strong", { className: "text-[#1A1F16]" },
+                emojiDoMembro(usuarioAtivo),
+                " ",
+                usuarioAtivo.nome))),
+        podeGerenciar && (react_1.default.createElement("div", { className: "space-y-2" },
+            react_1.default.createElement("p", { className: "text-xs font-bold text-[#1A1F16]" }, "Convidar pelo WhatsApp"),
+            pessoas.length === 0 && react_1.default.createElement("p", { className: "text-[11px] text-[#6B7A5E]" }, "Adicione moradores no topo da aba para convidar."),
+            react_1.default.createElement("ul", { className: "space-y-2" }, pessoas.map((m) => {
+                const entrou = m.convite && m.convite.status === "aceito";
+                const pendente = m.convite && m.convite.status === "pendente";
+                return (react_1.default.createElement("li", { key: m.id, className: "flex items-center gap-3 p-2.5 rounded-xl bg-[#FDF8F0] border border-[#EAE4D9]" },
+                    react_1.default.createElement("span", { className: "text-xl shrink-0" }, emojiDoMembro(m)),
+                    react_1.default.createElement("span", { className: "min-w-0 flex-1" },
+                        react_1.default.createElement("span", { className: "block text-xs font-bold truncate" }, m.nome),
+                        react_1.default.createElement("span", { className: "block text-[10px] text-[#6B7A5E]" }, entrou ? "Já entrou ✓" : pendente ? "Convite enviado" : "Ainda não convidado")),
+                    !entrou && (react_1.default.createElement("button", { type: "button", onClick: () => onConvidar(m), className: "shrink-0 px-3 py-1.5 rounded-xl bg-[#25D366] text-white text-[11px] font-bold" }, pendente ? "Reenviar" : "Convidar"))));
+            })),
+            react_1.default.createElement("p", { className: "text-[11px] text-[#6B7A5E]" },
+                "C\u00F3digo para entrar: ",
+                react_1.default.createElement("strong", { className: "text-[#1A1F16]" }, familia.codigo || FAMILIA_CODIGO_ENTRADA),
+                ". Passe para a pessoa separado do link."))),
+        react_1.default.createElement("div", { className: "pt-3 border-t border-[#EAE4D9]" }, !confirmarSaida ? (react_1.default.createElement("button", { type: "button", onClick: () => setConfirmarSaida(true), className: "text-[11px] font-semibold text-[#6B7A5E] underline" }, "Desconectar este aparelho da fam\u00EDlia")) : (react_1.default.createElement("div", { className: "space-y-2" },
+            react_1.default.createElement("p", { className: "text-[11px] text-[#1A1F16]" }, "Este aparelho para de sincronizar. Os dados continuam aqui e na fam\u00EDlia."),
+            react_1.default.createElement("div", { className: "flex gap-2" },
+                react_1.default.createElement("button", { type: "button", onClick: () => setConfirmarSaida(false), className: "px-3 py-1.5 rounded-xl border border-[#DDD8CC] text-[11px] font-bold" }, "Cancelar"),
+                react_1.default.createElement("button", { type: "button", onClick: onSair, className: "px-3 py-1.5 rounded-xl bg-[#C0392B] text-white text-[11px] font-bold" }, "Desconectar")))))));
+}
 function SecaoRecolhivel({ emoji = "", titulo, resumo = "", padraoAberta = false, children }) {
     const [aberta, setAberta] = (0, react_1.useState)(padraoAberta);
     return (react_1.default.createElement("div", { className: "space-y-3" },
@@ -8130,7 +8789,7 @@ function SecaoDesenvolvedor({ podeUsar = true, onResetarConta = () => { }, notif
                             onResetarConta();
                         }, className: "px-4 py-2.5 rounded-xl bg-[#C0392B] text-white text-xs font-bold" }, "Sim, apagar tudo"))))));
 }
-function PerfisDadosTab({ onResetarConta = () => { }, perfis, setPerfis, perfilAtivoId, onExportDatabaseJson, onImportDatabaseJson, onResetBaseV2, notify, usuarioAtivo = null, permissoes = { familia: true, backup: true, lembretes: true }, lembretes = [], onLembretes = () => { }, compras = [], estoque = [], setCompras, setEstoque, setCentroCustos, onCicloCompras = () => { }, }) {
+function PerfisDadosTab({ onResetarConta = () => { }, familia = null, statusSync = { estado: "parado", em: null, erro: "" }, onConectarFamilia = () => { }, onSincronizarFamilia = () => { }, onConvidarMembro = () => { }, onSairFamilia = () => { }, perfis, setPerfis, perfilAtivoId, onExportDatabaseJson, onImportDatabaseJson, onResetBaseV2, notify, usuarioAtivo = null, permissoes = { familia: true, backup: true, lembretes: true }, lembretes = [], onLembretes = () => { }, compras = [], estoque = [], setCompras, setEstoque, setCentroCustos, onCicloCompras = () => { }, }) {
     const perfil = perfis.find((p) => p.id === perfilAtivoId) || perfis[0];
     const [editandoNome, setEditandoNome] = (0, react_1.useState)(false);
     const [nomeRascunho, setNomeRascunho] = (0, react_1.useState)("");
@@ -8345,6 +9004,8 @@ function PerfisDadosTab({ onResetarConta = () => { }, perfis, setPerfis, perfilA
                         react_1.default.createElement(lucide_react_1.Plus, { className: "w-5 h-5" })),
                     react_1.default.createElement("span", { className: "text-[11px] font-semibold" }, "Adicionar"))),
             resumo.length > 0 && (react_1.default.createElement("p", { className: "mt-3 text-xs text-white/80" }, resumo.map((x) => `${x.n} ${TIPOS_MORADOR[x.t].plural[x.n === 1 ? 0 : 1]}`).join(" · ")))),
+        react_1.default.createElement(SecaoRecolhivel, { emoji: "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67", titulo: "Fam\u00EDlia conectada", resumo: familia ? "Conectada · cada um no seu celular" : "Só neste aparelho" },
+            react_1.default.createElement(SecaoFamiliaConectada, { familia: familia, perfil: perfil, usuarioAtivo: usuarioAtivo, statusSync: statusSync, podeGerenciar: permissoes.familia !== false, onConectar: onConectarFamilia, onSincronizar: onSincronizarFamilia, onConvidar: onConvidarMembro, onSair: onSairFamilia })),
         react_1.default.createElement(SecaoRecolhivel, { emoji: "\uD83C\uDFAF", titulo: "Foco do m\u00EAs", resumo: focos.length ? focos.join(" · ") : "Nenhum foco escolhido" },
             react_1.default.createElement("div", { className: "bg-white rounded-2xl p-4 sm:p-5 border border-[#DDD8CC] shadow-xs space-y-3" },
                 react_1.default.createElement("div", null,
@@ -8552,7 +9213,7 @@ function App() {
     const [transicaoCasa, setTransicaoCasa] = (0, react_1.useState)(null);
     const reposicaoRef = (0, react_1.useRef)(null);
     const [loadingAudit, setLoadingAudit] = (0, react_1.useState)(false);
-    const [db, setDb] = (0, react_1.useState)(() => {
+    const [db, setDbBruto] = (0, react_1.useState)(() => {
         try {
             const saved = localStorage.getItem(STORAGE_KEY);
             if (saved) {
@@ -8566,6 +9227,12 @@ function App() {
         }
         return criarBancoPrimeiroAcesso();
     });
+    const remotoAplicadoRef = (0, react_1.useRef)(false);
+    const setDb = (up) => setDbBruto((prev) => carimbarBancoSync(prev, typeof up === "function" ? up(prev) : up));
+    const aplicarRemoto = (fn) => {
+        remotoAplicadoRef.current = true;
+        setDbBruto(fn);
+    };
     const avisoCotaRef = (0, react_1.useRef)(false);
     (0, react_1.useEffect)(() => {
         if (window.__rendeResetando)
@@ -8588,10 +9255,174 @@ function App() {
         }, acao ? 6000 : 3600);
     };
     const perfilAtivo = db.perfis.find((p) => p.id === db.perfilAtivoId) || db.perfis[0];
-    const usuarioAtivo = membroAtivo(perfilAtivo, db.usuarioAtivoId);
-    const permsAtivas = permissoesDe(usuarioAtivo);
+    const familiaLocal = db.familia && db.familia.id ? db.familia : null;
+    const membroTravado = familiaLocal && familiaLocal.membroId ? (perfilAtivo.membros || []).find((m) => m.id === familiaLocal.membroId) || null : null;
+    const usuarioAtivo = familiaLocal && familiaLocal.membroId ? membroTravado : membroAtivo(perfilAtivo, db.usuarioAtivoId);
+    const permsAtivas = familiaLocal && familiaLocal.membroId && !membroTravado
+        ? permissoesDe({ id: "visitante", nome: "Visitante", nivelAcesso: "visualizador", funcoes: [] })
+        : permissoesDe(usuarioAtivo);
     const dbRef = (0, react_1.useRef)(db);
     dbRef.current = db;
+    const [conviteUrl, setConviteUrl] = (0, react_1.useState)(() => lerConviteDaUrl());
+    const [entrandoConta, setEntrandoConta] = (0, react_1.useState)(false);
+    const [statusSync, setStatusSync] = (0, react_1.useState)({ estado: "parado", em: null, erro: "" });
+    const syncRef = (0, react_1.useRef)({ rev: 0, enviando: false, timer: null, reenviar: false });
+    const aplicarDaFamilia = (r) => {
+        if (!r || !r.db)
+            return;
+        if (r.rev)
+            syncRef.current.rev = r.rev;
+        aplicarRemoto((p) => {
+            const m = mesclarBancoSync(p, r.db);
+            if (!mesmoBancoSync(m, r.db))
+                syncRef.current.reenviar = true;
+            return m;
+        });
+    };
+    const enviarFamilia = async () => {
+        const s = syncRef.current;
+        const atual = dbRef.current;
+        if (!atual.familia || !atual.familia.id || s.enviando)
+            return;
+        s.enviando = true;
+        s.reenviar = false;
+        setStatusSync((st) => ({ ...st, estado: "sincronizando" }));
+        try {
+            const r = await familiaSincronizar(atual.familia, atual);
+            aplicarDaFamilia(r);
+            setStatusSync({ estado: "ok", em: new Date().toISOString(), erro: "" });
+        }
+        catch (e) {
+            s.reenviar = true;
+            setStatusSync({ estado: "erro", em: null, erro: mensagemErroFamilia(e) });
+        }
+        s.enviando = false;
+    };
+    const agendarEnvio = (ms = 3000) => {
+        clearTimeout(syncRef.current.timer);
+        syncRef.current.timer = setTimeout(() => enviarFamilia(), ms);
+    };
+    (0, react_1.useEffect)(() => {
+        if (remotoAplicadoRef.current) {
+            remotoAplicadoRef.current = false;
+            if (syncRef.current.reenviar && db.familia && db.familia.id)
+                agendarEnvio();
+            return;
+        }
+        if (db.familia && db.familia.id)
+            agendarEnvio();
+    }, [db]);
+    (0, react_1.useEffect)(() => {
+        if (!familiaLocal)
+            return undefined;
+        let vivo = true;
+        const puxar = async () => {
+            if (typeof document !== "undefined" && document.hidden)
+                return;
+            if (syncRef.current.enviando)
+                return;
+            try {
+                const r = await familiaLer(dbRef.current.familia, syncRef.current.rev);
+                if (!vivo)
+                    return;
+                if (!r.mesmaVersao)
+                    aplicarDaFamilia(r);
+                setStatusSync({ estado: "ok", em: new Date().toISOString(), erro: "" });
+            }
+            catch (e) {
+                if (!vivo)
+                    return;
+                if (e.status === 404)
+                    return agendarEnvio(500);
+                setStatusSync({ estado: "erro", em: null, erro: mensagemErroFamilia(e) });
+            }
+        };
+        puxar();
+        const t = setInterval(puxar, SYNC_INTERVALO_MS);
+        const aoVoltar = () => {
+            if (!document.hidden)
+                puxar();
+        };
+        document.addEventListener("visibilitychange", aoVoltar);
+        return () => {
+            vivo = false;
+            clearInterval(t);
+            document.removeEventListener("visibilitychange", aoVoltar);
+        };
+    }, [familiaLocal ? familiaLocal.id : null]);
+    (0, react_1.useEffect)(() => {
+        if (conviteUrl && familiaLocal && familiaLocal.id === conviteUrl.familiaId) {
+            limparUrlConvite();
+            setConviteUrl(null);
+        }
+    }, [conviteUrl, familiaLocal ? familiaLocal.id : null]);
+    const handleEntrarFamilia = (res) => {
+        const base = normalizeDatabase(res.db);
+        const perfilFam = base.perfis.find((p) => p.id === base.perfilAtivoId) || base.perfis[0];
+        syncRef.current.rev = res.rev || 0;
+        aplicarRemoto(() => ({ ...base, usuarioAtivoId: res.membroId, familia: res.familia, onboarding: { concluido: true } }));
+        syncRef.current.reenviar = true;
+        setDb((p) => ({
+            ...p,
+            perfis: p.perfis.map((pf) => ({
+                ...pf,
+                membros: (pf.membros || []).map((m) => m.id === res.membroId
+                    ? {
+                        ...m,
+                        ...(res.contato ? { contato: res.contato } : {}),
+                        convite: { ...(m.convite || {}), status: "aceito", aceitoEm: new Date().toISOString() },
+                    }
+                    : m),
+            })),
+        }));
+        setConviteUrl(null);
+        setEntrandoConta(false);
+        limparUrlConvite();
+        setActiveTab("inicio");
+        const eu = (perfilFam.membros || []).find((m) => m.id === res.membroId);
+        notify(`Bem-vindo(a) à família ${perfilFam.nome}${eu ? `, ${eu.nome}` : ""}! 💚`);
+    };
+    const handleConectarFamilia = (servidor) => {
+        if (!permsAtivas.familia)
+            return notify(msgSemPermissao("familia"));
+        const fam = { id: novoIdFamilia(), servidorUrl: servidor, codigo: FAMILIA_CODIGO_ENTRADA, membroId: usuarioAtivo ? usuarioAtivo.id : null };
+        setDb((p) => ({ ...p, familia: fam }));
+        notify("Família conectada! Agora é só convidar quem mora com você.");
+    };
+    const handleConvidarMembro = (m) => {
+        if (!permsAtivas.familia)
+            return notify(msgSemPermissao("familia"));
+        if (!familiaLocal)
+            return notify("Conecte a família antes de convidar.");
+        const texto = textoConviteFamilia({
+            nome: m.nome,
+            nomeCasa: perfilAtivo.nome,
+            quemConvida: usuarioAtivo ? usuarioAtivo.nome : "",
+            link: linkConviteFamilia(familiaLocal, m.id),
+        });
+        try {
+            window.open(linkWhatsAppPara(texto, m.contato), "_blank", "noopener");
+        }
+        catch {
+        }
+        setDb((p) => ({
+            ...p,
+            perfis: p.perfis.map((pf) => pf.id !== perfilAtivo.id
+                ? pf
+                : {
+                    ...pf,
+                    membros: (pf.membros || []).map((x) => x.id === m.id && !(x.convite && x.convite.status === "aceito")
+                        ? { ...x, convite: { status: "pendente", criadoEm: new Date().toISOString() } }
+                        : x),
+                }),
+        }));
+        agendarEnvio(300);
+    };
+    const handleSairFamilia = () => {
+        setDb((p) => ({ ...p, familia: null }));
+        setStatusSync({ estado: "parado", em: null, erro: "" });
+        notify("Este aparelho saiu da família. Os dados continuam aqui.");
+    };
     const setEstoque = (up, opcoes = {}) => setDb((p) => {
         const estoque = typeof up === "function" ? up(p.estoque) : up;
         if (opcoes.semReposicao)
@@ -8861,6 +9692,13 @@ function App() {
             perfilAtivoId: perfilAtivo.id,
             usuarioAtivoId: admin ? admin.id : null,
             onboarding: { concluido: true },
+            familia: (() => {
+                const servidor = servidorDaFamilia(dados.familia);
+                if (!servidor)
+                    return null;
+                const fam = dados.familia || { id: novoIdFamilia(), servidorUrl: servidor, codigo: FAMILIA_CODIGO_ENTRADA };
+                return { ...fam, servidorUrl: servidor, membroId: admin ? admin.id : null };
+            })(),
             ...(dados.modo === "basico" ? { estoque: estoqueBasico } : {}),
         });
         if (dados.modo === "basico" && itens.length === 0)
@@ -8939,6 +9777,19 @@ function App() {
         window.location.reload();
     };
     const countRepor = db.estoque.filter((i) => Number(i.quantidade) <= Number(i.estoqueMinimo)).length;
+    if ((conviteUrl && !(familiaLocal && familiaLocal.id === conviteUrl.familiaId)) || entrandoConta) {
+        return (react_1.default.createElement("div", { className: "min-h-screen bg-[#F7F3EC] text-[#1A1F16] font-sans-ui" },
+            react_1.default.createElement("style", null, `
+          @import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,800;1,9..144,400&family=DM+Sans:wght@400;500;600;700&display=swap');
+          .font-serif-editorial { font-family: 'Fraunces', Georgia, serif; }
+          .font-sans-ui { font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif; }
+        `),
+            react_1.default.createElement(TelaEntrarFamilia, { modo: conviteUrl ? "convite" : "conta", convite: conviteUrl, temDadosLocais: !!(db.onboarding && db.onboarding.concluido), onEntrar: handleEntrarFamilia, onCancelar: () => {
+                    setConviteUrl(null);
+                    setEntrandoConta(false);
+                    limparUrlConvite();
+                } })));
+    }
     if (!(db.onboarding && db.onboarding.concluido)) {
         return (react_1.default.createElement("div", { className: "min-h-screen bg-[#F7F3EC] text-[#1A1F16] font-sans-ui" },
             react_1.default.createElement("style", null, `
@@ -8946,10 +9797,11 @@ function App() {
           .font-serif-editorial { font-family: 'Fraunces', Georgia, serif; }
           .font-sans-ui { font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif; }
         `),
-            react_1.default.createElement(BoasVindas, { onConcluir: handleConcluirBoasVindas })));
+            react_1.default.createElement(BoasVindas, { onConcluir: handleConcluirBoasVindas, onEntrarComConta: () => setEntrandoConta(true) })));
     }
-    return (react_1.default.createElement("div", { className: "min-h-screen bg-[#F7F3EC] text-[#1A1F16] font-sans-ui pb-16" },
-        react_1.default.createElement("style", null, `
+    return (react_1.default.createElement(FamiliaContext.Provider, { value: { membros: perfilAtivo.membros || [], ativoId: usuarioAtivo ? usuarioAtivo.id : null, mostrarSelos: pessoasDaCasa(perfilAtivo).length > 1 } },
+        react_1.default.createElement("div", { className: "min-h-screen bg-[#F7F3EC] text-[#1A1F16] font-sans-ui pb-16" },
+            react_1.default.createElement("style", null, `
         @import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,800;1,9..144,400&family=DM+Sans:wght@400;500;600;700&display=swap');
         .font-serif-editorial { font-family: 'Fraunces', Georgia, serif; }
         .font-sans-ui { font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif; }
@@ -8960,60 +9812,60 @@ function App() {
         html { -webkit-text-size-adjust: 100%; }
         button, a { touch-action: manipulation; }
       `),
-        transicaoCasa && react_1.default.createElement(TransicaoCasaPronta, { nome: transicaoCasa, onFim: () => setTransicaoCasa(null) }),
-        toast && (react_1.default.createElement("div", { role: "status", "aria-live": "polite", className: "fixed bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:bottom-5 z-50 sm:max-w-sm bg-[#1A1F16] text-white px-4 py-3 rounded-2xl shadow-xl border border-white/15 text-xs font-medium flex items-center gap-2.5" },
-            react_1.default.createElement(lucide_react_1.CheckCircle2, { className: "w-4 h-4 text-[#7BAF5A] shrink-0" }),
-            react_1.default.createElement("span", { className: "flex-1 min-w-0" }, toast.msg),
-            toast.acao && (react_1.default.createElement("button", { type: "button", onClick: () => {
-                    toast.acao.onClick();
-                    setToast(null);
-                }, className: "shrink-0 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[#B9E08F] font-bold" }, toast.acao.rotulo)))),
-        react_1.default.createElement("header", { className: "sticky top-0 z-30 bg-[#2D5016] text-white shadow-md" },
-            react_1.default.createElement("div", { className: "max-w-6xl mx-auto px-3 sm:px-4 py-3 sm:py-3.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3" },
-                react_1.default.createElement("div", { className: "flex items-baseline gap-2.5" },
-                    react_1.default.createElement("h1", { className: "font-serif-editorial text-xl sm:text-2xl font-extrabold tracking-tight text-white" }, "Rende!"),
-                    react_1.default.createElement("span", { className: "px-2 py-0.5 rounded-full bg-white/15 text-[10px] font-bold tracking-wider" },
-                        "v",
-                        VERSAO_APP)),
-                react_1.default.createElement("div", { className: "flex items-center gap-2" },
-                    react_1.default.createElement("label", { className: "flex items-center gap-1.5 text-xs text-white/80 min-w-0" },
-                        react_1.default.createElement("span", { className: "hidden sm:inline shrink-0" }, "Quem est\u00E1 usando:"),
-                        react_1.default.createElement("select", { value: usuarioAtivo ? usuarioAtivo.id : "", onChange: (e) => handleTrocarUsuario(e.target.value), className: "max-w-[150px] px-2 py-1 rounded-lg bg-white/15 text-white text-xs font-semibold border border-white/20 truncate", "aria-label": "Quem est\u00E1 usando o app" }, pessoasDaCasa(perfilAtivo).map((m) => (react_1.default.createElement("option", { key: m.id, value: m.id, className: "text-[#1A1F16]" },
-                            (FUNCOES_CASA[(m.funcoes || [])[0]] || { emoji: emojiDoMembro(m) }).emoji,
-                            " ",
-                            m.nome))))),
-                    react_1.default.createElement("button", { onClick: handleExportDatabaseJson, className: "px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5", title: "Baixar c\u00F3pia de seguran\u00E7a dos dados", "aria-label": "Baixar c\u00F3pia de seguran\u00E7a dos dados" },
-                        react_1.default.createElement(lucide_react_1.Download, { className: "w-3.5 h-3.5" }),
-                        react_1.default.createElement("span", { className: "hidden sm:inline" }, "C\u00F3pia de seguran\u00E7a")))),
-            react_1.default.createElement("nav", { className: "bg-[#234010] border-t border-white/10" },
-                react_1.default.createElement("div", { className: "max-w-6xl mx-auto px-1 sm:px-4 flex overflow-x-auto no-scrollbar" }, TABS.map((t) => {
-                    const Icon = t.icon;
-                    const isActive = activeTab === t.id;
-                    return (react_1.default.createElement("button", { key: t.id, onClick: () => {
-                            setActiveTab(t.id);
-                            if (t.id !== "despensa")
-                                setDespensaFilter("todos");
-                        }, className: `flex-none sm:flex-1 py-3 px-3.5 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-semibold border-b-2 transition-all whitespace-nowrap ${isActive
-                            ? "border-[#F2A84E] text-white bg-white/10"
-                            : "border-transparent text-white/70 hover:text-white hover:bg-white/5"}` },
-                        react_1.default.createElement(Icon, { className: "w-4 h-4 shrink-0" }),
-                        react_1.default.createElement("span", { className: "lg:hidden" }, t.short),
-                        react_1.default.createElement("span", { className: "hidden lg:inline" }, t.label),
-                        t.id === "despensa" && countRepor > 0 && (react_1.default.createElement("span", { className: "px-1.5 py-px rounded-full bg-[#D4821A] text-white text-[10px] font-bold" }, countRepor)),
-                        t.id === "mercado" && db.listaCompras.length > 0 && (react_1.default.createElement("span", { className: "px-1.5 py-px rounded-full bg-[#7BAF5A] text-[#1A1F16] text-[10px] font-bold" }, db.listaCompras.length))));
-                })))),
-        react_1.default.createElement("main", { className: "max-w-6xl mx-auto px-3 sm:px-4 pt-4 sm:pt-6" },
-            activeTab === "inicio" && (react_1.default.createElement(InicioTab, { perfilAtivo: perfilAtivo, estoque: db.estoque, marmitas: db.marmitas, receitas: db.receitas, centroCustos: db.centro_custos, gasBotijao: db.gasBotijao, setGasBotijao: setGasBotijao, notify: notify, analiseIA: db.analiseIA, onRunAudit: handleRunAudit, loadingAudit: loadingAudit, onConsumeQuick: handleConsumeQuick, listaCompras: db.listaCompras, compras: db.compras, podeGastos: permsAtivas.notas, podeConferir: permsAtivas.conferir, onConfirmarConsumo: handleConfirmarConsumo, setEstoque: setEstoque, onAddToMarket: handleAddToMarket, podeDespensa: permsAtivas.despensa, onNavigateToCook: handleNavigateToCook, onRegisterMissingItem: handleRegisterMissingItem, onAddAllRupturaToMarket: handleAddAllRupturaToMarket, onGoToTab: (tab, filter = "todos", ambiente = "Todos") => {
-                    setDespensaFilter(filter);
-                    setDespensaAmbiente(ambiente);
-                    setActiveTab(tab);
-                } })),
-            activeTab === "despensa" && (react_1.default.createElement(DespensaVozTab, { estoque: db.estoque, setEstoque: setEstoque, initialFilter: despensaFilter, initialAmbiente: despensaAmbiente, podeDespensa: permsAtivas.despensa, onAddToMarket: handleAddToMarket, notify: notify })),
-            activeTab === "cozinha" && (react_1.default.createElement(CozinhaMarmitasTab, { estoque: db.estoque, setEstoque: setEstoque, marmitas: db.marmitas, setMarmitas: setMarmitas, receitas: db.receitas, setReceitas: setReceitas, focusItem: cookFocusItem, focusRecipeId: cookFocusRecipeId, onFocusConsumed: () => setCookFocusRecipeId(null), podeCozinhar: permsAtivas.cozinha, pessoas: pessoasDaCasa(perfilAtivo), onAdicionarFaltantes: handleAddManyToMarket, favoritas: db.receitasFavoritas || [], setFavoritas: setReceitasFavoritas, restricoes: perfilAtivo.restricoesAlimentares || [], foco: perfilAtivo.focoNutricional || "", objetivos: perfilAtivo.objetivosMes || [], notify: notify })),
-            activeTab === "mercado" && (react_1.default.createElement(MercadoScannerTab, { listaCompras: db.listaCompras, setListaCompras: setListaCompras, estoque: db.estoque, setEstoque: setEstoque, setCompras: setCompras, setCentroCustos: setCentroCustos, notify: notify, compras: db.compras, podeCompras: permsAtivas.compras, onCicloCompras: aplicarCicloCompras, podeNotas: permsAtivas.notas })),
-            activeTab === "perfis" && (react_1.default.createElement(PerfisDadosTab, { onResetarConta: handleResetarConta, perfis: db.perfis, setPerfis: setPerfis, perfilAtivoId: db.perfilAtivoId, onCicloCompras: aplicarCicloCompras, onExportDatabaseJson: handleExportDatabaseJson, onImportDatabaseJson: handleImportDatabaseJson, onResetBaseV2: handleResetBaseV2, notify: notify, usuarioAtivo: usuarioAtivo, permissoes: permsAtivas, compras: db.compras, estoque: db.estoque, setCompras: setCompras, setEstoque: setEstoque, setCentroCustos: setCentroCustos, lembretes: db.lembretes, onLembretes: (lista) => permsAtivas.lembretes
-                    ? setDb((p) => ({ ...p, lembretes: lista }))
-                    : notify(msgSemPermissao("lembretes")) })))));
+            transicaoCasa && react_1.default.createElement(TransicaoCasaPronta, { nome: transicaoCasa, onFim: () => setTransicaoCasa(null) }),
+            toast && (react_1.default.createElement("div", { role: "status", "aria-live": "polite", className: "fixed bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:bottom-5 z-50 sm:max-w-sm bg-[#1A1F16] text-white px-4 py-3 rounded-2xl shadow-xl border border-white/15 text-xs font-medium flex items-center gap-2.5" },
+                react_1.default.createElement(lucide_react_1.CheckCircle2, { className: "w-4 h-4 text-[#7BAF5A] shrink-0" }),
+                react_1.default.createElement("span", { className: "flex-1 min-w-0" }, toast.msg),
+                toast.acao && (react_1.default.createElement("button", { type: "button", onClick: () => {
+                        toast.acao.onClick();
+                        setToast(null);
+                    }, className: "shrink-0 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[#B9E08F] font-bold" }, toast.acao.rotulo)))),
+            react_1.default.createElement("header", { className: "sticky top-0 z-30 bg-[#2D5016] text-white shadow-md" },
+                react_1.default.createElement("div", { className: "max-w-6xl mx-auto px-3 sm:px-4 py-3 sm:py-3.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3" },
+                    react_1.default.createElement("div", { className: "flex items-baseline gap-2.5" },
+                        react_1.default.createElement("h1", { className: "font-serif-editorial text-xl sm:text-2xl font-extrabold tracking-tight text-white" }, "Rende!"),
+                        react_1.default.createElement("span", { className: "px-2 py-0.5 rounded-full bg-white/15 text-[10px] font-bold tracking-wider" },
+                            "v",
+                            VERSAO_APP)),
+                    react_1.default.createElement("div", { className: "flex items-center gap-2" },
+                        familiaLocal && familiaLocal.membroId ? (react_1.default.createElement("span", { className: "px-2.5 py-1 rounded-lg bg-white/15 border border-white/20 text-xs font-semibold max-w-[170px] truncate", title: "Pessoa deste aparelho" }, usuarioAtivo ? `${emojiDoMembro(usuarioAtivo)} ${usuarioAtivo.nome}` : "👀 Visitante")) : (react_1.default.createElement("label", { className: "flex items-center gap-1.5 text-xs text-white/80 min-w-0" },
+                            react_1.default.createElement("span", { className: "hidden sm:inline shrink-0" }, "Quem est\u00E1 usando:"),
+                            react_1.default.createElement("select", { value: usuarioAtivo ? usuarioAtivo.id : "", onChange: (e) => handleTrocarUsuario(e.target.value), className: "max-w-[150px] px-2 py-1 rounded-lg bg-white/15 text-white text-xs font-semibold border border-white/20 truncate", "aria-label": "Quem est\u00E1 usando o app" }, pessoasDaCasa(perfilAtivo).map((m) => (react_1.default.createElement("option", { key: m.id, value: m.id, className: "text-[#1A1F16]" },
+                                (FUNCOES_CASA[(m.funcoes || [])[0]] || { emoji: emojiDoMembro(m) }).emoji,
+                                " ",
+                                m.nome)))))),
+                        react_1.default.createElement("button", { onClick: handleExportDatabaseJson, className: "px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5", title: "Baixar c\u00F3pia de seguran\u00E7a dos dados", "aria-label": "Baixar c\u00F3pia de seguran\u00E7a dos dados" },
+                            react_1.default.createElement(lucide_react_1.Download, { className: "w-3.5 h-3.5" }),
+                            react_1.default.createElement("span", { className: "hidden sm:inline" }, "C\u00F3pia de seguran\u00E7a")))),
+                react_1.default.createElement("nav", { className: "bg-[#234010] border-t border-white/10" },
+                    react_1.default.createElement("div", { className: "max-w-6xl mx-auto px-1 sm:px-4 flex overflow-x-auto no-scrollbar" }, TABS.map((t) => {
+                        const Icon = t.icon;
+                        const isActive = activeTab === t.id;
+                        return (react_1.default.createElement("button", { key: t.id, onClick: () => {
+                                setActiveTab(t.id);
+                                if (t.id !== "despensa")
+                                    setDespensaFilter("todos");
+                            }, className: `flex-none sm:flex-1 py-3 px-3.5 sm:px-3 flex items-center justify-center gap-1.5 text-xs font-semibold border-b-2 transition-all whitespace-nowrap ${isActive
+                                ? "border-[#F2A84E] text-white bg-white/10"
+                                : "border-transparent text-white/70 hover:text-white hover:bg-white/5"}` },
+                            react_1.default.createElement(Icon, { className: "w-4 h-4 shrink-0" }),
+                            react_1.default.createElement("span", { className: "lg:hidden" }, t.short),
+                            react_1.default.createElement("span", { className: "hidden lg:inline" }, t.label),
+                            t.id === "despensa" && countRepor > 0 && (react_1.default.createElement("span", { className: "px-1.5 py-px rounded-full bg-[#D4821A] text-white text-[10px] font-bold" }, countRepor)),
+                            t.id === "mercado" && db.listaCompras.length > 0 && (react_1.default.createElement("span", { className: "px-1.5 py-px rounded-full bg-[#7BAF5A] text-[#1A1F16] text-[10px] font-bold" }, db.listaCompras.length))));
+                    })))),
+            react_1.default.createElement("main", { className: "max-w-6xl mx-auto px-3 sm:px-4 pt-4 sm:pt-6" },
+                activeTab === "inicio" && (react_1.default.createElement(InicioTab, { perfilAtivo: perfilAtivo, estoque: db.estoque, marmitas: db.marmitas, receitas: db.receitas, centroCustos: db.centro_custos, gasBotijao: db.gasBotijao, setGasBotijao: setGasBotijao, notify: notify, analiseIA: db.analiseIA, onRunAudit: handleRunAudit, loadingAudit: loadingAudit, onConsumeQuick: handleConsumeQuick, listaCompras: db.listaCompras, compras: db.compras, podeGastos: permsAtivas.notas, podeConferir: permsAtivas.conferir, onConfirmarConsumo: handleConfirmarConsumo, setEstoque: setEstoque, onAddToMarket: handleAddToMarket, podeDespensa: permsAtivas.despensa, onNavigateToCook: handleNavigateToCook, onRegisterMissingItem: handleRegisterMissingItem, onAddAllRupturaToMarket: handleAddAllRupturaToMarket, onGoToTab: (tab, filter = "todos", ambiente = "Todos") => {
+                        setDespensaFilter(filter);
+                        setDespensaAmbiente(ambiente);
+                        setActiveTab(tab);
+                    } })),
+                activeTab === "despensa" && (react_1.default.createElement(DespensaVozTab, { estoque: db.estoque, setEstoque: setEstoque, initialFilter: despensaFilter, initialAmbiente: despensaAmbiente, podeDespensa: permsAtivas.despensa, onAddToMarket: handleAddToMarket, notify: notify })),
+                activeTab === "cozinha" && (react_1.default.createElement(CozinhaMarmitasTab, { estoque: db.estoque, setEstoque: setEstoque, marmitas: db.marmitas, setMarmitas: setMarmitas, receitas: db.receitas, setReceitas: setReceitas, focusItem: cookFocusItem, focusRecipeId: cookFocusRecipeId, onFocusConsumed: () => setCookFocusRecipeId(null), podeCozinhar: permsAtivas.cozinha, pessoas: pessoasDaCasa(perfilAtivo), onAdicionarFaltantes: handleAddManyToMarket, favoritas: db.receitasFavoritas || [], setFavoritas: setReceitasFavoritas, restricoes: perfilAtivo.restricoesAlimentares || [], foco: perfilAtivo.focoNutricional || "", objetivos: perfilAtivo.objetivosMes || [], notify: notify })),
+                activeTab === "mercado" && (react_1.default.createElement(MercadoScannerTab, { listaCompras: db.listaCompras, setListaCompras: setListaCompras, estoque: db.estoque, setEstoque: setEstoque, setCompras: setCompras, setCentroCustos: setCentroCustos, notify: notify, compras: db.compras, podeCompras: permsAtivas.compras, onCicloCompras: aplicarCicloCompras, podeNotas: permsAtivas.notas })),
+                activeTab === "perfis" && (react_1.default.createElement(PerfisDadosTab, { onResetarConta: handleResetarConta, familia: familiaLocal, statusSync: statusSync, onConectarFamilia: handleConectarFamilia, onSincronizarFamilia: () => (familiaLocal ? enviarFamilia() : notify("Conecte a família primeiro.")), onConvidarMembro: handleConvidarMembro, onSairFamilia: handleSairFamilia, perfis: db.perfis, setPerfis: setPerfis, perfilAtivoId: db.perfilAtivoId, onCicloCompras: aplicarCicloCompras, onExportDatabaseJson: handleExportDatabaseJson, onImportDatabaseJson: handleImportDatabaseJson, onResetBaseV2: handleResetBaseV2, notify: notify, usuarioAtivo: usuarioAtivo, permissoes: permsAtivas, compras: db.compras, estoque: db.estoque, setCompras: setCompras, setEstoque: setEstoque, setCentroCustos: setCentroCustos, lembretes: db.lembretes, onLembretes: (lista) => permsAtivas.lembretes
+                        ? setDb((p) => ({ ...p, lembretes: lista }))
+                        : notify(msgSemPermissao("lembretes")) }))))));
 }
 
 };var Rc=On("app").default;if(typeof globalThis!="undefined"&&(globalThis.__RENDE_APP=Rc),typeof document!="undefined"&&document.getElementById&&document.getElementById("root")){var yf=On("react");On("react-dom-client").createRoot(document.getElementById("root")).render(yf.createElement(Rc))}})();
