@@ -1,6 +1,6 @@
 {
   "name": "rende-android",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "private": true,
   "description": "Rende! v2.5.0 empacotado para Android com Capacitor (e publicado como PWA)",
   "dependencies": {
