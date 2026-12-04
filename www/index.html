@@ -173,6 +173,7 @@ const COLORS = {
     red: "#B5382A",
 };
 const DEV_MODE_STORAGE = "rende_modo_dev";
+const TEMA_STORAGE = "rende_tema";
 const STORAGE_KEY = "mercadofamilia_v2_db";
 const AMBIENTES = [
     "Despensa Seca",
@@ -208,6 +209,7 @@ const AJUDA = {
     marmitasProntas: "Soma todas as porções já cozidas e guardadas no freezer. Cada marmita pronta é tempo livre na sua semana.",
     usarPrimeiro: "Lista os 5 itens com menor prazo de validade na geladeira e na despensa. Cozinhar ou consumir esses alimentos primeiro evita desperdício e faz a compra render mais.",
     bolsoGastos: "Separa o valor estimado dos produtos que estão na sua despensa do dinheiro gasto no mercado neste mês, mostrando quanto ainda resta dentro do seu limite mensal.",
+    desempenhoMes: "Compara o total das compras deste mês com o mês passado, usando a data de cada compra e de cada nota fiscal. A parte de mercados mostra, por categoria, onde os produtos comprados em mais de um lugar costumam sair mais baratos.",
     botijao: "Calcula a média de dias que um botijão dura na sua casa com base nas trocas anteriores e avisa quando estiver perto da hora de pedir o próximo.",
     dicasCasa: "Analisa o que você tem em casa, as marmitas prontas e os gastos do mês para sugerir receitas de aproveitamento, ajustes de quantidade e ideias para as crianças.",
     freezer: "Mostra quantas porções congeladas você tem prontas para descongelar e permite dar baixa de meia ou uma porção conforme o consumo.",
@@ -250,7 +252,7 @@ const EMOJIS_MORADORES = [
     "🦊", "🐼", "🦁", "🐯", "🐸", "🐶", "🐱", "🐰", "🦄", "🐻",
     "🌟", "🍀", "🌈", "🌻", "⚽", "🎨", "🚀", "🍓", "🍕", "🎸",
 ];
-const VERSAO_APP = "2.6.1";
+const VERSAO_APP = "2.6.2";
 const FAMILIA_CODIGO_ENTRADA = "3461";
 const SERVIDOR_CASA_PADRAO = "";
 const URL_PUBLICA_APP = "https://odegani.github.io/rende-android/";
@@ -3363,6 +3365,125 @@ function buscarReceitaParecida(textoLivre, listaReceitas = []) {
     });
     return melhor ? melhor.receita : null;
 }
+const MESES_NOME = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+const MERCADOS_GENERICOS = ["Compra pelo Modo Mercado", "Supermercado", "Mercado", "Recompras de Meio de Ciclo (Reposição Emergencial)"];
+function mercadoGenerico(nome) {
+    const chave = normalizarNome(nome);
+    return !chave || MERCADOS_GENERICOS.some((g) => normalizarNome(g) === chave);
+}
+function chaveMesDe(data) {
+    return `${data.getFullYear()}-${String(data.getMonth() + 1).padStart(2, "0")}`;
+}
+function rotuloMesChave(chave) {
+    const [ano, mes] = chave.split("-").map(Number);
+    return `${MESES_NOME[mes - 1]} de ${ano}`;
+}
+function valorDoItem(it) {
+    const total = Number(it && it.precoTotal);
+    if (total > 0)
+        return total;
+    return (Number(it && it.precoUnit) || 0) * (Number(it && it.quantidade) || 1);
+}
+function totalDaCompra(c) {
+    if (Number(c.total) > 0)
+        return Number(c.total);
+    return (c.itens || []).reduce((soma, it) => soma + valorDoItem(it), 0);
+}
+function calcDesempenhoMes(compras = [], agora = new Date()) {
+    const chaveAtual = chaveMesDe(agora);
+    const chaveAnterior = chaveMesDe(new Date(agora.getFullYear(), agora.getMonth() - 1, 1));
+    const meses = {
+        [chaveAtual]: { total: 0, n: 0, porCategoria: {} },
+        [chaveAnterior]: { total: 0, n: 0, porCategoria: {} },
+    };
+    const precosPorProduto = {};
+    (compras || []).forEach((c) => {
+        const data = parseDataQualquer(c && c.data);
+        if (!data)
+            return;
+        const mes = meses[chaveMesDe(data)];
+        if (mes) {
+            mes.total += totalDaCompra(c);
+            mes.n += 1;
+        }
+        const mercado = String(c.mercado || "").trim();
+        const comparavel = !mercadoGenerico(mercado);
+        (c.itens || []).forEach((it) => {
+            const categoria = String(it.categoria || "Sem categoria");
+            if (mes)
+                mes.porCategoria[categoria] = (mes.porCategoria[categoria] || 0) + valorDoItem(it);
+            const preco = Number(it.precoUnit) || 0;
+            const produto = normalizarNome(nomeSimplesDoItem(it));
+            if (!comparavel || !produto || preco <= 0)
+                return;
+            const registro = precosPorProduto[produto] || (precosPorProduto[produto] = { categoria, mercados: {} });
+            (registro.mercados[mercado] = registro.mercados[mercado] || []).push(preco);
+        });
+    });
+    const atual = meses[chaveAtual];
+    const anterior = meses[chaveAnterior];
+    const categorias = [...new Set([...Object.keys(atual.porCategoria), ...Object.keys(anterior.porCategoria)])];
+    const variacoes = categorias.map((categoria) => {
+        const agoraValor = atual.porCategoria[categoria] || 0;
+        const antesValor = anterior.porCategoria[categoria] || 0;
+        return { categoria, atual: agoraValor, anterior: antesValor, delta: agoraValor - antesValor };
+    });
+    const economias = variacoes.filter((v) => v.delta < 0 && v.anterior > 0).sort((a, b) => a.delta - b.delta);
+    const altas = variacoes.filter((v) => v.delta > 0).sort((a, b) => b.delta - a.delta);
+    const vitorias = {};
+    Object.values(precosPorProduto).forEach((p) => {
+        const medias = Object.entries(p.mercados).map(([mercado, lista]) => ({
+            mercado,
+            media: lista.reduce((soma, x) => soma + x, 0) / lista.length,
+        }));
+        if (medias.length < 2)
+            return;
+        const menor = medias.reduce((a, b) => (b.media < a.media ? b : a));
+        const maior = Math.max(...medias.map((x) => x.media));
+        const mapa = (vitorias[p.categoria] = vitorias[p.categoria] || {});
+        const linha = (mapa[menor.mercado] = mapa[menor.mercado] || { mercado: menor.mercado, produtos: 0, somaEconomia: 0 });
+        linha.produtos += 1;
+        linha.somaEconomia += maior > 0 ? (1 - menor.media / maior) * 100 : 0;
+    });
+    const porMercado = Object.entries(vitorias)
+        .map(([categoria, mapa]) => {
+        const melhor = Object.values(mapa).sort((a, b) => b.produtos - a.produtos || b.somaEconomia - a.somaEconomia)[0];
+        return {
+            categoria,
+            mercado: melhor.mercado,
+            produtos: melhor.produtos,
+            economiaMediaPct: Math.round(melhor.somaEconomia / melhor.produtos),
+        };
+    })
+        .sort((a, b) => b.produtos - a.produtos)
+        .slice(0, 4);
+    return {
+        atual: { rotulo: rotuloMesChave(chaveAtual), total: atual.total, n: atual.n },
+        anterior: { rotulo: rotuloMesChave(chaveAnterior), total: anterior.total, n: anterior.n },
+        temComparacao: atual.n > 0 && anterior.n > 0,
+        maiorEconomia: economias[0] || null,
+        maiorAlta: altas[0] || null,
+        porMercado,
+    };
+}
+function montarFraseDesempenho(d) {
+    if (d.atual.n === 0)
+        return "Ainda não há compras registradas neste mês. Quando você comprar, aparece aqui a comparação com o mês passado.";
+    if (d.anterior.n === 0)
+        return `Neste mês você já gastou ${formatCurrency(d.atual.total)} em compras. Ainda não há compras do mês passado para comparar.`;
+    const diferenca = d.atual.total - d.anterior.total;
+    const economia = d.maiorEconomia ? `${d.maiorEconomia.categoria} (${formatCurrency(Math.abs(d.maiorEconomia.delta))} a menos)` : null;
+    const alta = d.maiorAlta ? `${d.maiorAlta.categoria} (${formatCurrency(d.maiorAlta.delta)} a mais)` : null;
+    if (diferenca > 0) {
+        const complemento = economia ? `, mas conseguiu economizar em ${economia}` : alta ? `. O maior aumento foi em ${alta}` : "";
+        return `Este mês você gastou mais que o mês passado em compras (${formatCurrency(diferenca)} a mais)${complemento}.`;
+    }
+    if (diferenca < 0) {
+        const complemento = economia ? `. A maior economia veio de ${economia}` : "";
+        return `Este mês você gastou ${formatCurrency(-diferenca)} a menos que o mês passado em compras${complemento}.`;
+    }
+    return "Este mês você gastou o mesmo que o mês passado em compras.";
+}
 const GEMINI_API_KEY = "";
 const GEMINI_MODEL = "gemini-3-flash-preview";
 const PRODUCAO_IA_CACHE_STORAGE = "rende_ia_producao_cache";
@@ -5704,121 +5825,40 @@ function DuplicatasDespensaCard({ estoque = [], paresDistintos = [], podeDespens
             react_1.default.createElement("button", { type: "button", onClick: diferentes, className: "py-2.5 rounded-xl bg-[#FAF7F2] border border-[#DDD2C2] hover:border-[#A64B2A] text-[#241D19] text-xs font-bold" }, "S\u00E3o diferentes")),
         react_1.default.createElement("button", { type: "button", onClick: pular, className: "text-[11px] font-semibold text-[#6E6259] underline underline-offset-2" }, pendentes.length > 1 ? "Perguntar depois · ver o próximo par" : "Perguntar depois")));
 }
-function MicroChecagemDespensaCard({ estoque, setEstoque, podeConferir, podeDespensa = true, notify, listaCompras = [], onAddToMarket }) {
-    const hoje = hojeISO();
-    const fila = (0, react_1.useMemo)(() => selecionarItensMicroChecagem(estoque, hoje, 4), [estoque, hoje]);
-    const responderCheck = (item, nivel) => {
-        if (!podeConferir)
-            return notify(msgSemPermissao("conferir"));
-        const novaQtd = novaQuantidadeNoCheck(item, nivel);
-        setEstoque((prev) => prev.map((it) => it.id === item.id
-            ? {
-                ...it,
-                quantidade: novaQtd,
-                ultimaConferencia: hoje,
-                consumoAuto: it.consumoAuto ? { ...it.consumoAuto, progresso: 0, ultimaData: hoje } : it.consumoAuto,
-            }
-            : it));
-        const acabando = nivel === "acabou" || nivel === "acabando";
-        if (!acabando)
-            return notify(`"${item.nome}" conferido!`);
-        if (item.sazonalGranel) {
-            return notify(`"${item.nome}" conferido (item sazonal: não entra sozinho na lista).`);
-        }
-        if (onAddToMarket && !jaEstaNaLista(item, listaCompras)) {
-            const min = Math.max(1, Number(item.estoqueMinimo) || 1);
-            onAddToMarket({
-                nome: item.nome,
-                categoria: item.categoria,
-                quantidade: Math.max(1, Math.ceil(min - novaQtd)),
-                unidade: item.unidade,
-                precoEstimado: Number(item.precoMedio) || 0,
-                motivo: nivel === "acabou" ? "Acabou (check-in rápido)" : "Acabando (check-in rápido)",
-                ean: item.ean || "",
-            });
-            return;
-        }
-        notify(`"${item.nome}" atualizado.`);
-    };
-    const alternarSazonal = (item) => {
-        if (!podeDespensa)
-            return notify(msgSemPermissao("despensa"));
-        setEstoque((prev) => prev.map((it) => (it.id === item.id ? { ...it, sazonalGranel: !it.sazonalGranel } : it)), {
-            semReposicao: true,
-        });
-        notify(!item.sazonalGranel
-            ? `"${item.nome}" marcado como sazonal (não vai sozinho para a lista).`
-            : `"${item.nome}" voltou para os itens de rotina.`);
-    };
-    if (!fila.length)
-        return null;
-    return (react_1.default.createElement("div", { className: "bg-[#FAF7F2] rounded-2xl p-4 sm:p-5 border border-[#DDD2C2] shadow-xs space-y-3" },
-        react_1.default.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2" },
-            react_1.default.createElement("div", null,
-                react_1.default.createElement("h3", { className: "font-serif-editorial text-lg font-bold text-[#241D19] flex items-center gap-2" },
-                    react_1.default.createElement(lucide_react_1.ClipboardList, { className: "w-5 h-5 text-[#C97A2B]" }),
-                    "Confer\u00EAncia r\u00E1pida (",
-                    fila.length,
-                    " ",
-                    fila.length === 1 ? "item" : "itens",
-                    ")"),
-                react_1.default.createElement("p", { className: "text-xs text-[#6E6259]" }, "Um toque em cada item basta. Come\u00E7amos pelos que vencem logo ou est\u00E3o sem conferir h\u00E1 dias.")),
-            react_1.default.createElement(Badge, { variant: "amber" }, "Leva 15 segundos")),
-        react_1.default.createElement("ul", { className: "space-y-2.5" }, fila.map(({ item, diasSemCheck }) => {
-            const peps = getPepsBadge(item.validadeDias);
-            return (react_1.default.createElement("li", { key: item.id, className: "p-3 rounded-xl bg-[#F7F2EA] border border-[#EFE8DC] flex flex-col md:flex-row md:items-center justify-between gap-2.5" },
-                react_1.default.createElement("div", { className: "min-w-0 space-y-1" },
-                    react_1.default.createElement("div", { className: "flex flex-wrap items-center gap-1.5" },
-                        react_1.default.createElement("span", { className: "text-xs font-bold text-[#241D19]" }, item.nome),
-                        react_1.default.createElement(Badge, { variant: "neutral" }, item.ambiente),
-                        peps.urgent && react_1.default.createElement(Badge, { variant: peps.variant }, peps.label),
-                        react_1.default.createElement("button", { type: "button", onClick: () => alternarSazonal(item), className: `px-2 py-0.5 rounded-full text-[10px] font-bold border ${item.sazonalGranel
-                                ? "bg-[#EBEEEC] text-[#4F5D63] border-[#C5CDCB]"
-                                : "bg-[#FAF7F2] text-[#6E6259] border-[#DDD2C2]"}`, title: "Alternar entre item de rotina e item sazonal" }, item.sazonalGranel ? "🗓️ Sazonal" : "🔁 Rotina")),
-                    react_1.default.createElement("p", { className: "text-[11px] text-[#6E6259]" },
-                        "No arm\u00E1rio: ",
-                        react_1.default.createElement("strong", null, formatQty(item.quantidade, item.unidade)),
-                        " \u00B7",
-                        " ",
-                        item.ultimaConferencia ? `conferido há ${diasSemCheck} ${diasSemCheck === 1 ? "dia" : "dias"}` : "ainda não conferido")),
-                react_1.default.createElement("div", { className: "flex flex-wrap items-center gap-1.5 shrink-0" },
-                    react_1.default.createElement("button", { type: "button", onClick: () => responderCheck(item, "cheio"), className: "px-2.5 py-1.5 rounded-lg bg-[#F5E6DF] text-[#A64B2A] border border-[#E6C5B6] text-[11px] font-bold" }, "Cheio"),
-                    react_1.default.createElement("button", { type: "button", onClick: () => responderCheck(item, "metade"), className: "px-2.5 py-1.5 rounded-lg bg-[#FAF7F2] text-[#241D19] border border-[#DDD2C2] text-[11px] font-semibold" }, "Metade"),
-                    react_1.default.createElement("button", { type: "button", onClick: () => responderCheck(item, "acabando"), className: "px-2.5 py-1.5 rounded-lg bg-[#FBF0E1] text-[#A8621F] border border-[#EBCB9F] text-[11px] font-bold" }, "Acabando"),
-                    react_1.default.createElement("button", { type: "button", onClick: () => responderCheck(item, "acabou"), className: "px-2.5 py-1.5 rounded-lg bg-[#FBECEB] text-[#B5382A] border border-[#EBB9B2] text-[11px] font-bold" }, "Acabou"))));
-        }))));
-}
 function OcupacaoZonasCard({ estoque, onFiltrarZona }) {
     const zonas = (0, react_1.useMemo)(() => calcularMetricasZonas(estoque), [estoque]);
     return (react_1.default.createElement("div", { className: "bg-[#FAF7F2] rounded-2xl p-4 sm:p-5 border border-[#DDD2C2] shadow-xs space-y-4" },
-        react_1.default.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2" },
-            react_1.default.createElement("div", null,
-                react_1.default.createElement("h3", { className: "font-serif-editorial text-lg font-bold text-[#241D19] flex items-center gap-2" },
-                    react_1.default.createElement(lucide_react_1.Layers, { className: "w-5 h-5 text-[#465942]" }),
-                    "Ocupa\u00E7\u00E3o & Validade por Zona"),
-                react_1.default.createElement("p", { className: "text-xs text-[#6E6259]" }, "Onde est\u00E3o os itens com saldo e qual lugar da casa precisa de giro imediato para nada vencer."))),
-        react_1.default.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3" }, zonas.map((z) => (react_1.default.createElement("button", { key: z.ambiente, type: "button", onClick: () => onFiltrarZona(z.ambiente, z.criticosCount + z.alertaCount > 0 ? "peps" : "todos"), className: "text-left p-3.5 rounded-xl bg-[#F7F2EA] hover:bg-[#F5E6DF]/50 border border-[#DDD2C2] transition-all space-y-2.5" },
-            react_1.default.createElement("div", { className: "flex items-center justify-between gap-2" },
-                react_1.default.createElement("span", { className: "text-xs font-bold text-[#241D19] truncate" }, z.ambiente),
-                react_1.default.createElement("span", { className: "text-xs font-extrabold text-[#A64B2A]" },
-                    z.ocupacaoPct,
-                    "%")),
-            react_1.default.createElement("div", { className: "h-2.5 rounded-full bg-[#EFE8DC] overflow-hidden flex" },
-                react_1.default.createElement("div", { style: { width: `${z.pctOk}%`, backgroundColor: COLORS.taioba } }),
-                react_1.default.createElement("div", { style: { width: `${z.pctAlerta}%`, backgroundColor: COLORS.amber } }),
-                react_1.default.createElement("div", { style: { width: `${z.pctCritico}%`, backgroundColor: COLORS.red } })),
-            react_1.default.createElement("div", { className: "flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#6E6259]" },
-                react_1.default.createElement("span", null,
-                    z.comSaldoCount,
-                    "/",
-                    z.totalItens,
-                    " com saldo"),
-                z.criticosCount + z.alertaCount > 0 ? (react_1.default.createElement("span", { className: "font-bold text-[#B5382A]" },
-                    z.criticosCount + z.alertaCount,
-                    " vencendo")) : (react_1.default.createElement("span", { className: "text-[#A64B2A] font-semibold" }, "Tudo em dia"))),
-            z.valorEmRisco > 0 && (react_1.default.createElement("p", { className: "text-[10px] font-semibold text-[#A8621F]" },
-                "Em risco de perda: ",
-                formatCurrency(z.valorEmRisco)))))))));
+        react_1.default.createElement("div", null,
+            react_1.default.createElement("h3", { className: "font-serif-editorial text-lg font-bold text-[#241D19] flex items-center gap-2" },
+                react_1.default.createElement(lucide_react_1.Layers, { className: "w-5 h-5 text-[#465942]" }),
+                "Ocupa\u00E7\u00E3o & Validade por Zona"),
+            react_1.default.createElement("p", { className: "text-xs text-[#6E6259]" }, "Onde est\u00E3o os itens com saldo e qual lugar da casa precisa de giro imediato para nada vencer. Toque numa zona para ver s\u00F3 ela.")),
+        react_1.default.createElement("ul", { className: "space-y-3" }, zonas.map((z) => {
+            const vencendo = z.criticosCount + z.alertaCount;
+            return (react_1.default.createElement("li", { key: z.ambiente },
+                react_1.default.createElement("button", { type: "button", onClick: () => onFiltrarZona(z.ambiente, vencendo > 0 ? "peps" : "todos"), className: "w-full text-left p-3 rounded-xl bg-[#F7F2EA] hover:bg-[#F5E6DF]/50 border border-[#DDD2C2] transition-all space-y-2" },
+                    react_1.default.createElement("div", { className: "flex items-center justify-between gap-2" },
+                        react_1.default.createElement("span", { className: "text-xs font-bold text-[#241D19] truncate" }, z.ambiente),
+                        react_1.default.createElement("span", { className: "text-xs font-extrabold text-[#A64B2A] shrink-0" },
+                            z.ocupacaoPct,
+                            "% ocupado")),
+                    react_1.default.createElement("div", { className: "h-2.5 rounded-full bg-[#EFE8DC] overflow-hidden flex" },
+                        react_1.default.createElement("div", { style: { width: `${z.pctOk}%`, backgroundColor: COLORS.taioba } }),
+                        react_1.default.createElement("div", { style: { width: `${z.pctAlerta}%`, backgroundColor: COLORS.amber } }),
+                        react_1.default.createElement("div", { style: { width: `${z.pctCritico}%`, backgroundColor: COLORS.red } })),
+                    react_1.default.createElement("div", { className: "flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-[#6E6259]" },
+                        react_1.default.createElement("span", null,
+                            z.comSaldoCount,
+                            "/",
+                            z.totalItens,
+                            " com saldo"),
+                        vencendo > 0 ? (react_1.default.createElement("span", { className: "font-bold text-[#B5382A]" },
+                            vencendo,
+                            " vencendo")) : (react_1.default.createElement("span", { className: "font-semibold text-[#465942]" }, "Tudo em dia")),
+                        z.valorEmRisco > 0 && (react_1.default.createElement("span", { className: "font-semibold text-[#A8621F]" },
+                            "Em risco: ",
+                            formatCurrency(z.valorEmRisco)))))));
+        }))));
 }
 function FormTrocaGas({ inicial = {}, encanado = false, compacto = false, rotuloSalvar = "Salvar troca", onSalvar, onCancelar }) {
     const [data, setData] = (0, react_1.useState)(inicial.data || toISODate(new Date()));
@@ -5851,6 +5891,46 @@ function FormTrocaGas({ inicial = {}, encanado = false, compacto = false, rotulo
         react_1.default.createElement("div", { className: "flex gap-2" },
             react_1.default.createElement("button", { type: "submit", className: "flex-1 py-2 rounded-xl bg-[#A64B2A] hover:bg-[#85391E] text-[#FAF7F2] text-xs font-bold" }, rotuloSalvar),
             react_1.default.createElement("button", { type: "button", onClick: onCancelar, className: "px-4 py-2 rounded-xl bg-[#FAF7F2] border border-[#DDD2C2] text-[#241D19] text-xs font-bold" }, "Cancelar"))));
+}
+function ResumoGasCasa({ gas, setGas, notify, podeGastos = true, tipoGas = "botijao" }) {
+    const encanado = tipoGas === "encanado";
+    const compras = (gas && gas.compras) || [];
+    const stats = calcGasStats(compras);
+    const contas = calcContasEncanado(compras);
+    let principal = "Em breve";
+    let detalhe = "Registre mais uma troca para ver quanto o botijão dura.";
+    if (encanado) {
+        principal = contas.n > 0 ? `~${formatCurrency(contas.custoMensal)}` : "Sem contas";
+        detalhe = contas.n > 0 ? "Valor médio estimado da próxima fatura" : "Registre a primeira conta na aba Casa";
+    }
+    else if (stats.status !== "sem-dados") {
+        if (stats.diasRestantes > 0) {
+            principal = `~${stats.diasRestantes} ${stats.diasRestantes === 1 ? "dia" : "dias"}`;
+            detalhe = stats.previsao ? `Próxima troca por volta de ${formatDataBR(stats.previsao, true)}` : "Autonomia estimada do botijão";
+        }
+        else {
+            principal = "Hora de pedir";
+            detalhe = "Já passou da média de troca: vale ter um botijão reserva";
+        }
+    }
+    const registrarTrocaHoje = () => {
+        if (!podeGastos)
+            return notify(msgSemPermissao("notas"));
+        const hoje = hojeISO();
+        if (compras.some((c) => c.data === hoje))
+            return notify("Já existe uma troca registrada hoje.");
+        const valor = stats.ultima && Number(stats.ultima.valor) > 0 ? Number(stats.ultima.valor) : null;
+        const nova = { id: `gas-${hoje}-${Date.now()}`, data: hoje, valor };
+        setGas((prev) => ({ ...prev, compras: [...((prev && prev.compras) || []), nova] }));
+        const novo = calcGasStats([...compras, nova]);
+        notify(novo.media ? `Troca de hoje registrada! O botijão dura em média ${novo.media} dias.` : "Troca de hoje registrada!");
+    };
+    return (react_1.default.createElement("div", { className: "p-3.5 sm:p-4 rounded-xl bg-white/10 border border-white/15 text-white flex flex-col justify-between gap-3 min-w-0" },
+        react_1.default.createElement("div", { className: "min-w-0" },
+            react_1.default.createElement("span", { className: "text-[11px] uppercase tracking-wider text-white/75 block" }, encanado ? "Gás encanado" : "Autonomia do gás"),
+            react_1.default.createElement("span", { className: "font-serif-editorial text-2xl sm:text-3xl font-extrabold mt-1 block text-[#F6CB9C]" }, principal),
+            react_1.default.createElement("span", { className: "text-[11px] text-white/80 mt-1 block" }, detalhe)),
+        !encanado && (react_1.default.createElement("button", { type: "button", onClick: registrarTrocaHoje, className: "self-start px-3 py-1.5 rounded-lg bg-[#C97A2B] hover:bg-[#A8621F] text-white text-[11px] font-bold shadow-sm" }, "Troquei o g\u00E1s hoje"))));
 }
 function GasBotijaoCard({ gas, setGas, notify, podeGastos = true, tipoGas = "botijao" }) {
     var _d;
@@ -6059,6 +6139,8 @@ function InicioTab({ perfilAtivo, estoque, marmitas, receitas, centroCustos, gas
     }, [itensDisponiveis, estoque.length, totalMarmitas]);
     const valorImobilizadoDespensa = (0, react_1.useMemo)(() => estoque.reduce((acc, i) => acc + (Number(i.quantidade) || 0) * (Number(i.precoMedio) || 0), 0), [estoque]);
     const itensRuptura = (0, react_1.useMemo)(() => estoque.filter((i) => i.rupturaCiclo), [estoque]);
+    const desempenho = (0, react_1.useMemo)(() => calcDesempenhoMes(compras), [compras]);
+    const fraseDesempenho = montarFraseDesempenho(desempenho);
     const orcamentoPct = (0, react_1.useMemo)(() => {
         const teto = Number(perfilAtivo === null || perfilAtivo === void 0 ? void 0 : perfilAtivo.orcamentoAlimentacao) || 1800;
         return Math.min(100, Math.round((centroCustos.gastoAcumuladoMes / teto) * 100));
@@ -6125,7 +6207,7 @@ function InicioTab({ perfilAtivo, estoque, marmitas, receitas, centroCustos, gas
                     react_1.default.createElement(lucide_react_1.Plus, { className: "w-4 h-4" }),
                     "Acabou algo?")),
             react_1.default.createElement("div", { className: "relative mt-5" },
-                react_1.default.createElement("div", { id: "indicadores-casa", ref: indicadoresRef, "aria-hidden": !heroAberto, className: "overflow-hidden transition-[max-height] duration-500 ease-out motion-reduce:transition-none", style: { maxHeight: heroAberto ? 760 : 52 } },
+                react_1.default.createElement("div", { id: "indicadores-casa", ref: indicadoresRef, "aria-hidden": !heroAberto, className: "overflow-hidden transition-[max-height] duration-500 ease-out motion-reduce:transition-none", style: { maxHeight: heroAberto ? 1400 : 52 } },
                     react_1.default.createElement("div", { className: "grid grid-cols-2 lg:grid-cols-4 gap-3.5" },
                         react_1.default.createElement("button", { onClick: () => onGoToTab("despensa", "todos"), className: "relative text-left p-3 sm:p-4 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 transition-all" },
                             react_1.default.createElement(HelpTip, { tone: "light", className: "absolute top-2 right-2", text: AJUDA.temEmCasa }),
@@ -6153,122 +6235,128 @@ function InicioTab({ perfilAtivo, estoque, marmitas, receitas, centroCustos, gas
                             react_1.default.createElement(HelpTip, { tone: "light", className: "absolute top-2 right-2", text: AJUDA.marmitasProntas }),
                             react_1.default.createElement("span", { className: "text-[11px] uppercase tracking-wider text-white/75 block pr-6" }, "Marmitas prontas"),
                             react_1.default.createElement("span", { className: "font-serif-editorial text-2xl sm:text-3xl font-extrabold text-[#F1C79A] mt-1 block" }, formatQty(totalMarmitas)),
-                            react_1.default.createElement("span", { className: "text-[11px] text-white/80 mt-1 block" }, "Por\u00E7\u00F5es congeladas")))),
+                            react_1.default.createElement("span", { className: "text-[11px] text-white/80 mt-1 block" }, "Por\u00E7\u00F5es congeladas"))),
+                    react_1.default.createElement("div", { className: "grid grid-cols-1 lg:grid-cols-2 gap-3.5 mt-3.5 items-start" },
+                        gasDaCasa(perfilAtivo) && (react_1.default.createElement(ResumoGasCasa, { gas: gasBotijao, setGas: setGasBotijao, notify: notify, podeGastos: podeGastos, tipoGas: gasDaCasa(perfilAtivo) })),
+                        react_1.default.createElement(ProximosPassosCard, { passos: passosCasa }))),
                 !heroAberto && (react_1.default.createElement("button", { type: "button", tabIndex: -1, "aria-hidden": "true", onClick: () => setHeroAberto(true), className: "absolute inset-0 w-full", style: { background: "linear-gradient(to bottom, rgba(137, 59, 32, 0) 0%, rgba(137, 59, 32, 0.88) 70%, #893B20 100%)" } }))),
             react_1.default.createElement("button", { type: "button", onClick: () => setHeroAberto(!heroAberto), "aria-expanded": heroAberto, "aria-controls": "indicadores-casa", className: "mt-1 w-full py-2 flex items-center justify-center gap-1.5 text-[11px] font-semibold text-[#FAF7F2]/80 hover:text-[#FAF7F2] rounded-xl" },
                 heroAberto ? "Mostrar menos" : `Ver os números da casa · ${itensRepor.length} pedindo reposição`,
                 react_1.default.createElement(lucide_react_1.ChevronDown, { className: `w-4 h-4 transition-transform duration-300 motion-reduce:transition-none ${heroAberto ? "rotate-180" : ""}` }))),
-        react_1.default.createElement(MicroChecagemDespensaCard, { estoque: estoque, setEstoque: setEstoque, podeConferir: podeConferir, podeDespensa: podeDespensa, notify: notify, listaCompras: listaCompras, onAddToMarket: onAddToMarket }),
-        react_1.default.createElement(DuplicatasDespensaCard, { estoque: estoque, paresDistintos: paresDistintos, podeDespensa: podeDespensa, onUnificar: onUnificarDuplicata, onDiferentes: onMarcarDiferentes, notify: notify }),
-        react_1.default.createElement(ReposicaoConfirmarCard, { itens: itensZonaReposicao, listaCompras: listaCompras, onConfirmar: podeConferir ? onConfirmarConsumo : () => notify(msgSemPermissao("conferir")) }),
-        react_1.default.createElement(ProximosPassosCard, { passos: passosCasa }),
-        react_1.default.createElement("div", { className: "grid grid-cols-1 lg:grid-cols-2 gap-6" },
-            react_1.default.createElement("div", { className: "bg-[#FAF7F2] rounded-2xl p-4 sm:p-5 md:p-6 border border-[#DDD2C2] shadow-xs flex flex-col justify-between" },
-                react_1.default.createElement("div", null,
-                    react_1.default.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2 mb-1" },
-                        react_1.default.createElement("h3", { className: "font-serif-editorial text-lg font-bold text-[#241D19] flex items-center gap-2" },
-                            react_1.default.createElement(lucide_react_1.Clock, { className: "w-5 h-5 text-[#B5382A]" }),
-                            "Usar primeiro (para n\u00E3o perder)",
-                            react_1.default.createElement(HelpTip, { text: AJUDA.usarPrimeiro })),
-                        react_1.default.createElement(Badge, { variant: "red" },
-                            radarPeps.length,
-                            " ",
-                            radarPeps.length === 1 ? "item" : "itens",
-                            " vencendo")),
-                    react_1.default.createElement("p", { className: "text-xs text-[#6E6259] mb-4" }, "Em vez de itens soltos, receitas que aproveitam o que vence primeiro."),
-                    react_1.default.createElement("div", { className: "space-y-3" },
-                        radarPeps.length === 0 && (react_1.default.createElement("div", { className: "p-4 rounded-xl bg-[#F5E6DF] border border-[#E6C5B6] text-xs text-[#A64B2A] text-center" }, "Nada perto de vencer por enquanto. \uD83C\uDF89")),
-                        sugestoesRadar.map(({ rec, usa }) => (react_1.default.createElement("div", { key: rec.id, className: "p-3.5 rounded-xl bg-[#F7F2EA] border border-[#DDD2C2] space-y-2" },
-                            react_1.default.createElement("div", { className: "flex flex-wrap items-center gap-1.5" },
-                                rec.momento && (react_1.default.createElement(Badge, { variant: "blue" },
-                                    MOMENTOS_RECEITA[rec.momento] || "🍴",
-                                    " ",
-                                    rec.momento)),
-                                react_1.default.createElement(Badge, { variant: "neutral" },
-                                    "\u23F1 ",
-                                    rec.tempo)),
-                            react_1.default.createElement("h4", { className: "font-serif-editorial text-base font-bold text-[#A64B2A] leading-snug" }, rec.titulo),
-                            react_1.default.createElement("p", { className: "text-xs text-[#6E6259] leading-relaxed" },
-                                "Esta receita usa ",
-                                usa.length === 1 ? "um item" : "itens",
-                                " que ",
-                                usa.length === 1 ? "está" : "estão",
-                                " perto de vencer. Assim nada se perde."),
-                            react_1.default.createElement("div", { className: "flex flex-wrap gap-1.5" }, usa.map((it) => {
-                                const peps = getPepsBadge(it.validadeDias);
-                                return (react_1.default.createElement(Badge, { key: it.id, variant: peps.variant },
-                                    it.nome.split(" ").slice(0, 2).join(" "),
-                                    " \u00B7 ",
-                                    it.validadeDias,
-                                    "d"));
-                            })),
-                            react_1.default.createElement("button", { onClick: () => onNavigateToCook(usa[0], rec.id), className: "w-full py-2 rounded-xl bg-[#A64B2A] hover:bg-[#85391E] text-white text-xs font-bold flex items-center justify-center gap-1.5" },
-                                react_1.default.createElement(lucide_react_1.Utensils, { className: "w-3.5 h-3.5" }),
-                                " Fazer esta receita")))),
-                        semReceitaRadar.length > 0 && sugestoesRadar.length > 0 && (react_1.default.createElement("p", { className: "text-[11px] text-[#6E6259]" },
-                            "Ainda sem receita para: ",
-                            semReceitaRadar.map((i) => `${i.nome.split(" ").slice(0, 2).join(" ")} (${i.validadeDias}d)`).join(", "),
-                            ".")),
-                        semReceitaRadar.length > 0 && sugestoesRadar.length === 0 &&
-                            semReceitaRadar.map((item) => {
-                                const peps = getPepsBadge(item.validadeDias);
-                                return (react_1.default.createElement("div", { key: item.id, className: "p-3 rounded-xl bg-[#F7F2EA] border border-dashed border-[#DDD2C2] flex flex-col sm:flex-row sm:items-center justify-between gap-2" },
-                                    react_1.default.createElement("div", { className: "min-w-0" },
-                                        react_1.default.createElement("div", { className: "flex items-center gap-2 flex-wrap" },
-                                            react_1.default.createElement("span", { className: "font-bold text-sm text-[#241D19]" }, item.nome),
-                                            react_1.default.createElement(Badge, { variant: peps.variant }, peps.label)),
-                                        react_1.default.createElement("p", { className: "text-[11px] text-[#6E6259] mt-0.5" }, "Ainda n\u00E3o h\u00E1 receita cadastrada com este item.")),
-                                    react_1.default.createElement("button", { onClick: () => onConsumeQuick(item), className: "px-2.5 py-1.5 rounded-lg bg-[#FAF7F2] border border-[#DDD2C2] hover:border-[#A64B2A] text-xs font-semibold text-[#241D19] shrink-0" }, "Usei um pouco")));
-                            })))),
-            react_1.default.createElement("div", { className: "bg-[#FAF7F2] rounded-2xl p-4 sm:p-5 md:p-6 border border-[#DDD2C2] shadow-xs space-y-4" },
-                react_1.default.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2" },
-                    react_1.default.createElement("div", null,
-                        react_1.default.createElement("h3", { className: "font-serif-editorial text-lg font-bold text-[#241D19] flex items-center gap-2" },
-                            react_1.default.createElement(lucide_react_1.DollarSign, { className: "w-5 h-5 text-[#C97A2B]" }),
-                            "Bolso & Gastos do M\u00EAs",
-                            react_1.default.createElement(HelpTip, { text: AJUDA.bolsoGastos })),
-                        react_1.default.createElement("p", { className: "text-xs text-[#6E6259]" }, "O que voc\u00EA j\u00E1 tem guardado em casa e quanto j\u00E1 saiu nas compras deste m\u00EAs.")),
-                    react_1.default.createElement(Badge, { variant: "neutral" }, centroCustos.mesReferencia)),
-                react_1.default.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-3" },
-                    react_1.default.createElement("div", { className: "p-3.5 rounded-xl bg-[#F7F2EA] border border-[#DDD2C2]" },
-                        react_1.default.createElement("span", { className: "text-[11px] font-semibold uppercase tracking-wider text-[#6E6259] block" }, "Guardado em casa"),
-                        react_1.default.createElement("span", { className: "font-serif-editorial text-2xl font-extrabold text-[#A64B2A] mt-1 block" }, formatCurrency(valorImobilizadoDespensa)),
-                        react_1.default.createElement("span", { className: "text-[11px] text-[#6E6259]" }, "Valor estimado do que j\u00E1 est\u00E1 na despensa")),
-                    react_1.default.createElement("div", { className: "p-3.5 rounded-xl bg-[#FBF0E1] border border-[#EBCB9F]" },
-                        react_1.default.createElement("span", { className: "text-[11px] font-semibold uppercase tracking-wider text-[#A8621F] block" }, "Gasto no mercado"),
-                        react_1.default.createElement("span", { className: "font-serif-editorial text-2xl font-extrabold text-[#241D19] mt-1 block" },
-                            formatCurrency(centroCustos.gastoAcumuladoMes),
-                            react_1.default.createElement("span", { className: "text-xs font-normal text-[#6E6259]" },
+        react_1.default.createElement("div", { className: "bg-[#FAF7F2] rounded-2xl p-4 sm:p-5 md:p-6 border-2 border-[#C97A2B]/50 shadow-md" },
+            react_1.default.createElement("div", null,
+                react_1.default.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2 mb-1" },
+                    react_1.default.createElement("h3", { className: "font-serif-editorial text-lg font-bold text-[#241D19] flex items-center gap-2" },
+                        react_1.default.createElement(lucide_react_1.Clock, { className: "w-5 h-5 text-[#B5382A]" }),
+                        "Vamos cozinhar o que vence primeiro?",
+                        react_1.default.createElement(HelpTip, { text: AJUDA.usarPrimeiro })),
+                    react_1.default.createElement(Badge, { variant: "red" },
+                        radarPeps.length,
+                        " ",
+                        radarPeps.length === 1 ? "item" : "itens",
+                        " vencendo")),
+                react_1.default.createElement("p", { className: "text-xs text-[#6E6259] mb-4" }, "Usar primeiro para n\u00E3o perder: em vez de itens soltos, receitas que aproveitam o que vence primeiro."),
+                react_1.default.createElement("div", { className: "space-y-3" },
+                    radarPeps.length === 0 && (react_1.default.createElement("div", { className: "p-4 rounded-xl bg-[#F5E6DF] border border-[#E6C5B6] text-xs text-[#A64B2A] text-center" }, "Nada perto de vencer por enquanto. \uD83C\uDF89")),
+                    sugestoesRadar.map(({ rec, usa }) => (react_1.default.createElement("div", { key: rec.id, className: "p-3.5 rounded-xl bg-[#F7F2EA] border border-[#DDD2C2] space-y-2" },
+                        react_1.default.createElement("div", { className: "flex flex-wrap items-center gap-1.5" },
+                            rec.momento && (react_1.default.createElement(Badge, { variant: "blue" },
+                                MOMENTOS_RECEITA[rec.momento] || "🍴",
                                 " ",
-                                "/ ",
-                                formatCurrency(perfilAtivo.orcamentoAlimentacao))),
-                        react_1.default.createElement("div", { className: "h-2 bg-[#EFE8DC] rounded-full overflow-hidden mt-2" },
-                            react_1.default.createElement("div", { className: "h-full rounded-full transition-all", style: {
-                                    width: `${orcamentoPct}%`,
-                                    backgroundColor: orcamentoPct > 85 ? COLORS.red : COLORS.amber,
-                                } })),
-                        react_1.default.createElement("span", { className: "text-[11px] text-[#6E6259] mt-1.5 block" }, "Acompanhamento do limite mensal"))),
-                react_1.default.createElement("div", { className: "p-4 rounded-xl bg-[#FBECEB]/60 border border-[#EBB9B2] space-y-2.5" },
-                    react_1.default.createElement("div", { className: "flex flex-col sm:flex-row sm:items-center justify-between gap-2" },
-                        react_1.default.createElement("div", null,
-                            react_1.default.createElement("h4", { className: "text-xs font-bold text-[#B5382A] flex items-center gap-1.5" },
-                                react_1.default.createElement(lucide_react_1.AlertTriangle, { className: "w-4 h-4" }),
-                                itensRuptura.length,
-                                " itens acabaram antes da hora"),
-                            react_1.default.createElement("p", { className: "text-[11px] text-[#241D19] mt-0.5" },
-                                "Esses produtos faltaram no meio do m\u00EAs e precisaram de compra extra (",
-                                react_1.default.createElement("strong", null, formatCurrency(centroCustos.gastoRecomprasEmergenciais)),
-                                "), geralmente mais cara que na compra principal.")),
-                        react_1.default.createElement("button", { onClick: onAddAllRupturaToMarket, className: "px-3 py-1.5 rounded-lg bg-[#B5382A] hover:bg-[#952C20] text-white text-[11px] font-semibold shrink-0" }, "Refor\u00E7ar na pr\u00F3xima lista")),
-                    react_1.default.createElement("div", { className: "flex flex-wrap gap-1.5 pt-1" }, itensRuptura.map((r) => (react_1.default.createElement("span", { key: r.id, className: "px-2.5 py-1 rounded-lg bg-[#FAF7F2] border border-[#EBB9B2] text-[11px] font-medium text-[#241D19]" },
-                        r.nome,
-                        " (",
-                        formatQty(r.quantidade, r.unidade),
-                        " / m\u00EDn ",
-                        r.estoqueMinimo,
-                        ")"))))))),
-        react_1.default.createElement(OcupacaoZonasCard, { estoque: estoque, onFiltrarZona: (zona, status) => onGoToTab("despensa", status, zona) }),
-        gasDaCasa(perfilAtivo) && (react_1.default.createElement(GasBotijaoCard, { gas: gasBotijao, setGas: setGasBotijao, notify: notify, podeGastos: podeGastos, tipoGas: gasDaCasa(perfilAtivo) })),
+                                rec.momento)),
+                            react_1.default.createElement(Badge, { variant: "neutral" },
+                                "\u23F1 ",
+                                rec.tempo)),
+                        react_1.default.createElement("h4", { className: "font-serif-editorial text-base font-bold text-[#A64B2A] leading-snug" }, rec.titulo),
+                        react_1.default.createElement("p", { className: "text-xs text-[#6E6259] leading-relaxed" },
+                            "Esta receita usa ",
+                            usa.length === 1 ? "um item" : "itens",
+                            " que ",
+                            usa.length === 1 ? "está" : "estão",
+                            " perto de vencer. Assim nada se perde."),
+                        react_1.default.createElement("div", { className: "flex flex-wrap gap-1.5" }, usa.map((it) => {
+                            const peps = getPepsBadge(it.validadeDias);
+                            return (react_1.default.createElement(Badge, { key: it.id, variant: peps.variant },
+                                it.nome.split(" ").slice(0, 2).join(" "),
+                                " \u00B7 ",
+                                it.validadeDias,
+                                "d"));
+                        })),
+                        react_1.default.createElement("button", { onClick: () => onNavigateToCook(usa[0], rec.id), className: "w-full py-2 rounded-xl bg-[#A64B2A] hover:bg-[#85391E] text-white text-xs font-bold flex items-center justify-center gap-1.5" },
+                            react_1.default.createElement(lucide_react_1.Utensils, { className: "w-3.5 h-3.5" }),
+                            " Fazer esta receita")))),
+                    semReceitaRadar.length > 0 && sugestoesRadar.length > 0 && (react_1.default.createElement("p", { className: "text-[11px] text-[#6E6259]" },
+                        "Ainda sem receita para: ",
+                        semReceitaRadar.map((i) => `${i.nome.split(" ").slice(0, 2).join(" ")} (${i.validadeDias}d)`).join(", "),
+                        ".")),
+                    semReceitaRadar.length > 0 && sugestoesRadar.length === 0 &&
+                        semReceitaRadar.map((item) => {
+                            const peps = getPepsBadge(item.validadeDias);
+                            return (react_1.default.createElement("div", { key: item.id, className: "p-3 rounded-xl bg-[#F7F2EA] border border-dashed border-[#DDD2C2] flex flex-col sm:flex-row sm:items-center justify-between gap-2" },
+                                react_1.default.createElement("div", { className: "min-w-0" },
+                                    react_1.default.createElement("div", { className: "flex items-center gap-2 flex-wrap" },
+                                        react_1.default.createElement("span", { className: "font-bold text-sm text-[#241D19]" }, item.nome),
+                                        react_1.default.createElement(Badge, { variant: peps.variant }, peps.label)),
+                                    react_1.default.createElement("p", { className: "text-[11px] text-[#6E6259] mt-0.5" }, "Ainda n\u00E3o h\u00E1 receita cadastrada com este item.")),
+                                react_1.default.createElement("button", { onClick: () => onConsumeQuick(item), className: "px-2.5 py-1.5 rounded-lg bg-[#FAF7F2] border border-[#DDD2C2] hover:border-[#A64B2A] text-xs font-semibold text-[#241D19] shrink-0" }, "Usei um pouco")));
+                        })))),
+        react_1.default.createElement(ReposicaoConfirmarCard, { itens: itensZonaReposicao, listaCompras: listaCompras, onConfirmar: podeConferir ? onConfirmarConsumo : () => notify(msgSemPermissao("conferir")) }),
+        react_1.default.createElement(DuplicatasDespensaCard, { estoque: estoque, paresDistintos: paresDistintos, podeDespensa: podeDespensa, onUnificar: onUnificarDuplicata, onDiferentes: onMarcarDiferentes, notify: notify }),
+        react_1.default.createElement("div", { className: "bg-[#FAF7F2] rounded-2xl p-4 sm:p-5 md:p-6 border border-[#DDD2C2] shadow-xs space-y-4" },
+            react_1.default.createElement("div", { className: "flex flex-wrap items-center justify-between gap-2" },
+                react_1.default.createElement("div", null,
+                    react_1.default.createElement("h3", { className: "font-serif-editorial text-lg font-bold text-[#241D19] flex items-center gap-2" },
+                        react_1.default.createElement(lucide_react_1.DollarSign, { className: "w-5 h-5 text-[#C97A2B]" }),
+                        "Desempenho deste m\u00EAs",
+                        react_1.default.createElement(HelpTip, { text: AJUDA.desempenhoMes })),
+                    react_1.default.createElement("p", { className: "text-xs text-[#6E6259]" }, "Suas compras deste m\u00EAs, comparadas com o m\u00EAs passado.")),
+                react_1.default.createElement(Badge, { variant: "neutral" }, desempenho.atual.rotulo)),
+            react_1.default.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-2 gap-3" },
+                react_1.default.createElement("div", { className: "p-3.5 rounded-xl bg-[#F7F2EA] border border-[#DDD2C2]" },
+                    react_1.default.createElement("span", { className: "text-[11px] font-semibold uppercase tracking-wider text-[#6E6259] block" }, "Guardado em casa"),
+                    react_1.default.createElement("span", { className: "font-serif-editorial text-2xl font-extrabold text-[#A64B2A] mt-1 block" }, formatCurrency(valorImobilizadoDespensa)),
+                    react_1.default.createElement("span", { className: "text-[11px] text-[#6E6259]" }, "Valor estimado do que j\u00E1 est\u00E1 na despensa")),
+                react_1.default.createElement("div", { className: "p-3.5 rounded-xl bg-[#FBF0E1] border border-[#EBCB9F]" },
+                    react_1.default.createElement("span", { className: "text-[11px] font-semibold uppercase tracking-wider text-[#A8621F] block" }, "Gasto no mercado"),
+                    react_1.default.createElement("span", { className: "font-serif-editorial text-2xl font-extrabold text-[#241D19] mt-1 block" },
+                        formatCurrency(centroCustos.gastoAcumuladoMes),
+                        react_1.default.createElement("span", { className: "text-xs font-normal text-[#6E6259]" },
+                            " ",
+                            "/ ",
+                            formatCurrency(perfilAtivo.orcamentoAlimentacao))),
+                    react_1.default.createElement("div", { className: "h-2 bg-[#EFE8DC] rounded-full overflow-hidden mt-2" },
+                        react_1.default.createElement("div", { className: "h-full rounded-full transition-all", style: {
+                                width: `${orcamentoPct}%`,
+                                backgroundColor: orcamentoPct > 85 ? COLORS.red : COLORS.amber,
+                            } })),
+                    react_1.default.createElement("span", { className: "text-[11px] text-[#6E6259] mt-1.5 block" }, "Acompanhamento do limite mensal"))),
+            react_1.default.createElement("div", { className: "p-4 rounded-xl bg-[#F7F2EA] border border-[#DDD2C2] space-y-2" },
+                react_1.default.createElement("p", { className: "text-sm text-[#241D19] leading-relaxed" }, fraseDesempenho),
+                desempenho.temComparacao && (react_1.default.createElement("p", { className: "text-[11px] text-[#6E6259]" },
+                    desempenho.anterior.rotulo,
+                    ":",
+                    " ",
+                    react_1.default.createElement("strong", { className: "text-[#241D19]" }, formatCurrency(desempenho.anterior.total)),
+                    " · ",
+                    desempenho.atual.rotulo,
+                    ":",
+                    " ",
+                    react_1.default.createElement("strong", { className: "text-[#241D19]" }, formatCurrency(desempenho.atual.total))))),
+            react_1.default.createElement("div", { className: "space-y-2" },
+                react_1.default.createElement("h4", { className: "text-xs font-bold text-[#241D19] flex items-center gap-1.5" },
+                    react_1.default.createElement(lucide_react_1.ShoppingCart, { className: "w-4 h-4 text-[#465942]" }),
+                    "Onde comprar mais barato, por categoria"),
+                desempenho.porMercado.length === 0 ? (react_1.default.createElement("p", { className: "text-[11px] text-[#6E6259]" }, "Quando o mesmo produto aparecer em compras de mercados diferentes, aqui mostramos onde ele costuma sair mais barato.")) : (react_1.default.createElement("ul", { className: "space-y-1.5" }, desempenho.porMercado.map((m) => (react_1.default.createElement("li", { key: m.categoria, className: "p-2.5 rounded-lg bg-[#E8EDE6] border border-[#C9D3C5] text-xs text-[#241D19] leading-relaxed" },
+                    "No ",
+                    react_1.default.createElement("strong", null, m.mercado),
+                    " voc\u00EA costuma pagar mais barato na categoria ",
+                    react_1.default.createElement("strong", null, m.categoria),
+                    " (",
+                    m.produtos,
+                    " ",
+                    m.produtos === 1 ? "produto comparado" : "produtos comparados",
+                    m.economiaMediaPct > 0 ? `, cerca de ${m.economiaMediaPct}% abaixo da outra opção` : "",
+                    ")."))))))),
         react_1.default.createElement("div", { className: "bg-[#FAF7F2] rounded-2xl p-4 sm:p-5 md:p-6 border border-[#DDD2C2] shadow-xs" },
             react_1.default.createElement("div", { className: "flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3" },
                 react_1.default.createElement("div", null,
@@ -6564,6 +6652,10 @@ function DespensaVozTab({ estoque, setEstoque, initialFilter = "todos", initialA
         });
     }, [estoque, ambienteFiltro, statusFiltro, busca]);
     return (react_1.default.createElement("div", { className: "space-y-5" },
+        react_1.default.createElement(OcupacaoZonasCard, { estoque: estoque, onFiltrarZona: (zona, status) => {
+                setAmbienteFiltro(zona);
+                setStatusFiltro(status);
+            } }),
         react_1.default.createElement(DuplicatasDespensaCard, { estoque: estoque, paresDistintos: paresDistintos, podeDespensa: podeDespensa, onUnificar: onUnificarDuplicata, onDiferentes: onMarcarDiferentes, notify: notify }),
         react_1.default.createElement("div", { className: "bg-[#FAF7F2] rounded-2xl p-4 sm:p-5 border border-[#DDD2C2] shadow-xs space-y-3" },
             react_1.default.createElement("div", { className: "flex flex-col sm:flex-row sm:items-center justify-between gap-3" },
@@ -9242,7 +9334,7 @@ function BarraPainel({ pct = 0, cor = "#A64B2A" }) {
     return (react_1.default.createElement("div", { className: "h-2 rounded-full bg-[#EFE8DC] overflow-hidden", "aria-hidden": "true" },
         react_1.default.createElement("div", { className: "h-full rounded-full transition-all duration-500", style: { width: `${Math.max(0, Math.min(100, pct))}%`, backgroundColor: cor } })));
 }
-function DashboardCasa({ renda = 0, limite = 0, compras = [], estoque = [], objetivos: objetivosBrutos = [], onRenda = () => { }, onLimite = () => { } }) {
+function DashboardCasa({ renda = 0, limite = 0, compras = [], estoque = [], objetivos: objetivosBrutos = [], onRenda = () => { }, onLimite = () => { }, gasSlot = null }) {
     const objetivos = validarObjetivos(objetivosBrutos);
     const [visao, setVisao] = (0, react_1.useState)("tudo");
     const [recorte, setRecorte] = (0, react_1.useState)("despensa");
@@ -9266,6 +9358,7 @@ function DashboardCasa({ renda = 0, limite = 0, compras = [], estoque = [], obje
             react_1.default.createElement("div", { className: "min-w-0" },
                 react_1.default.createElement("h3", { className: "font-serif-editorial text-lg font-bold text-[#241D19]" }, "Painel da casa"),
                 react_1.default.createElement("p", { className: "text-xs text-[#6E6259]" }, "Dinheiro, despensa e alimenta\u00E7\u00E3o num lugar s\u00F3."))),
+        gasSlot,
         react_1.default.createElement("div", { className: "space-y-2" },
             react_1.default.createElement("div", { role: "group", "aria-label": "O que ver", className: "flex gap-1.5 overflow-x-auto no-scrollbar -mx-1 px-1" }, VISOES_PAINEL.map((v) => (react_1.default.createElement("button", { key: v.id, type: "button", "aria-pressed": visao === v.id, onClick: () => setVisao(v.id), className: pilula(visao === v.id) }, v.label)))),
             visao !== "financeiro" && (react_1.default.createElement("div", { role: "group", "aria-label": "De onde v\u00EAm os dados", className: "inline-flex rounded-xl bg-[#F7F2EA] border border-dashed border-[#C8B9A6] p-1 gap-1" }, RECORTES_PAINEL.map((r) => (react_1.default.createElement("button", { key: r.id, type: "button", "aria-pressed": recorte === r.id, onClick: () => setRecorte(r.id), className: `px-3 py-1 rounded-lg text-[11px] font-bold ${recorte === r.id ? "bg-[#A64B2A] text-[#FAF7F2]" : "text-[#6E6259]"}` }, r.label)))))),
@@ -9377,7 +9470,7 @@ function SecaoDesenvolvedor({ podeUsar = true, onResetarConta = () => { }, notif
                             onResetarConta();
                         }, className: "px-4 py-2.5 rounded-xl bg-[#B5382A] text-white text-xs font-bold" }, "Sim, apagar tudo"))))));
 }
-function PerfisDadosTab({ onResetarConta = () => { }, familia = null, statusSync = { estado: "parado", em: null, erro: "" }, onConectarFamilia = () => { }, onSincronizarFamilia = () => { }, onConvidarMembro = () => { }, onSairFamilia = () => { }, perfis, setPerfis, perfilAtivoId, onExportDatabaseJson, onImportDatabaseJson, onResetBaseV2, notify, usuarioAtivo = null, permissoes = { familia: true, backup: true, lembretes: true }, lembretes = [], onLembretes = () => { }, compras = [], estoque = [], setCompras, setEstoque, setCentroCustos, onCicloCompras = () => { }, }) {
+function PerfisDadosTab({ onResetarConta = () => { }, familia = null, statusSync = { estado: "parado", em: null, erro: "" }, onConectarFamilia = () => { }, onSincronizarFamilia = () => { }, onConvidarMembro = () => { }, onSairFamilia = () => { }, perfis, setPerfis, perfilAtivoId, onExportDatabaseJson, onImportDatabaseJson, onResetBaseV2, notify, usuarioAtivo = null, permissoes = { familia: true, backup: true, lembretes: true }, lembretes = [], onLembretes = () => { }, compras = [], estoque = [], gasBotijao = null, setGasBotijao = () => { }, gasTipo = "botijao", podeGastosGas = true, setCompras, setEstoque, setCentroCustos, onCicloCompras = () => { }, }) {
     const perfil = perfis.find((p) => p.id === perfilAtivoId) || perfis[0];
     const [editandoNome, setEditandoNome] = (0, react_1.useState)(false);
     const [nomeRascunho, setNomeRascunho] = (0, react_1.useState)("");
@@ -9592,7 +9685,7 @@ function PerfisDadosTab({ onResetarConta = () => { }, familia = null, statusSync
                         react_1.default.createElement(lucide_react_1.Plus, { className: "w-5 h-5" })),
                     react_1.default.createElement("span", { className: "text-[11px] font-semibold" }, "Adicionar"))),
             resumo.length > 0 && (react_1.default.createElement("p", { className: "mt-3 text-xs text-white/80" }, resumo.map((x) => `${x.n} ${TIPOS_MORADOR[x.t].plural[x.n === 1 ? 0 : 1]}`).join(" · ")))),
-        react_1.default.createElement(DashboardCasa, { renda: renda, limite: limite, compras: compras, estoque: estoque, objetivos: objetivos, onRenda: (v) => atualizar({ rendaMensal: v }), onLimite: (v) => atualizar({ orcamentoAlimentacao: v }) }),
+        react_1.default.createElement(DashboardCasa, { renda: renda, limite: limite, compras: compras, estoque: estoque, objetivos: objetivos, gasSlot: gasBotijao ? (react_1.default.createElement(GasBotijaoCard, { gas: gasBotijao, setGas: setGasBotijao, notify: notify, podeGastos: podeGastosGas, tipoGas: gasTipo })) : null, onRenda: (v) => atualizar({ rendaMensal: v }), onLimite: (v) => atualizar({ orcamentoAlimentacao: v }) }),
         react_1.default.createElement("div", { className: "grid grid-cols-1 lg:grid-cols-2 gap-4 items-start" },
             react_1.default.createElement("div", { className: "bg-[#FAF7F2] rounded-2xl p-4 sm:p-5 border border-[#DDD2C2] shadow-xs space-y-3" },
                 react_1.default.createElement(TituloAreaCasa, { emoji: "\uD83C\uDFAF", titulo: "Foco do m\u00EAs", resumo: "O que a casa quer cuidar agora. Aparece na tela In\u00EDcio." }),
@@ -9787,8 +9880,107 @@ function TransicaoCasaPronta({ nome, onFim }) {
             react_1.default.createElement("p", { className: "casa-pronta-nome" }, nome),
             react_1.default.createElement("p", { className: "casa-pronta-dica" }, "Tudo no lugar. Vamos come\u00E7ar."))));
 }
+const ESTILO_TEMA_ESCURO = String.raw `
+  html[data-tema="escuro"], html[data-tema="escuro"] body { background-color: #16120F; color: #F4EDE4; color-scheme: dark; }
+  html[data-tema="escuro"] .accent-\[\#A64B2A\] { accent-color: #D27A52; }
+  html[data-tema="escuro"] .accent-\[\#B5382A\] { accent-color: #D0604F; }
+  html[data-tema="escuro"] .bg-\[\#C8B9A6\] { background-color: #5C5046; }
+  html[data-tema="escuro"] .bg-\[\#DDD2C2\] { background-color: #4A4039; }
+  html[data-tema="escuro"] .bg-\[\#E8EDE6\] { background-color: #223023; }
+  html[data-tema="escuro"] .bg-\[\#EBEEEC\] { background-color: #2C2F2E; }
+  html[data-tema="escuro"] .bg-\[\#EFE8DC\] { background-color: #3A312B; }
+  html[data-tema="escuro"] .bg-\[\#F4EFE6\] { background-color: #16120F; }
+  html[data-tema="escuro"] .bg-\[\#F5E6DF\] { background-color: #3D2620; }
+  html[data-tema="escuro"] .bg-\[\#F5E6DF\]\/30 { background-color: #3D2620; }
+  html[data-tema="escuro"] .bg-\[\#F5E6DF\]\/40 { background-color: #3D2620; }
+  html[data-tema="escuro"] .bg-\[\#F5E6DF\]\/50 { background-color: #3D2620; }
+  html[data-tema="escuro"] .bg-\[\#F5E6DF\]\/60 { background-color: #3D2620; }
+  html[data-tema="escuro"] .bg-\[\#F7F2EA\] { background-color: #2E2722; }
+  html[data-tema="escuro"] .bg-\[\#F7F2EA\]\/50 { background-color: #2E2722; }
+  html[data-tema="escuro"] .bg-\[\#FAF7F2\] { background-color: #27211D; }
+  html[data-tema="escuro"] .bg-\[\#FAF7F2\]\/95 { background-color: #27211D; }
+  html[data-tema="escuro"] .bg-\[\#FBECEB\] { background-color: #3E2320; }
+  html[data-tema="escuro"] .bg-\[\#FBECEB\]\/20 { background-color: #3E2320; }
+  html[data-tema="escuro"] .bg-\[\#FBF0E1\] { background-color: #3A2A18; }
+  html[data-tema="escuro"] .border-\[\#465942\] { border-color: #6F8467; }
+  html[data-tema="escuro"] .border-\[\#A64B2A\] { border-color: #D27A52; }
+  html[data-tema="escuro"] .border-\[\#B5382A\] { border-color: #D0604F; }
+  html[data-tema="escuro"] .border-\[\#C5CDCB\] { border-color: #4C5553; }
+  html[data-tema="escuro"] .border-\[\#C8B9A6\] { border-color: #5C5046; }
+  html[data-tema="escuro"] .border-\[\#C97A2B\] { border-color: #D9963F; }
+  html[data-tema="escuro"] .border-\[\#C97A2B\]\/50 { border-color: #D9963F; }
+  html[data-tema="escuro"] .border-\[\#C9D3C5\] { border-color: #4F5C4C; }
+  html[data-tema="escuro"] .border-\[\#DDD2C2\] { border-color: #4A4039; }
+  html[data-tema="escuro"] .border-\[\#E6C5B6\] { border-color: #5E4338; }
+  html[data-tema="escuro"] .border-\[\#EBB9B2\] { border-color: #6A3A34; }
+  html[data-tema="escuro"] .border-\[\#EBCB9F\] { border-color: #6B5230; }
+  html[data-tema="escuro"] .border-\[\#EFE8DC\] { border-color: #3A312B; }
+  html[data-tema="escuro"] .divide-\[\#EFE8DC\] { border-color: #3A312B; }
+  html[data-tema="escuro"] .fill-\[\#B5382A\] { fill: #F07A68; }
+  html[data-tema="escuro"] .text-\[\#241D19\] { color: #F4EDE4; }
+  html[data-tema="escuro"] .text-\[\#465942\] { color: #9CBA8E; }
+  html[data-tema="escuro"] .text-\[\#4F5D63\] { color: #A9B8BE; }
+  html[data-tema="escuro"] .text-\[\#5A4E46\] { color: #CBBFB3; }
+  html[data-tema="escuro"] .text-\[\#6E6259\] { color: #BFB2A5; }
+  html[data-tema="escuro"] .text-\[\#7A4A17\] { color: #EBB47A; }
+  html[data-tema="escuro"] .text-\[\#952C20\] { color: #F08A7A; }
+  html[data-tema="escuro"] .text-\[\#A64B2A\] { color: #E9936F; }
+  html[data-tema="escuro"] .text-\[\#A8621F\] { color: #EBA35E; }
+  html[data-tema="escuro"] .text-\[\#B5382A\] { color: #F07A68; }
+  html[data-tema="escuro"] .text-\[\#C97A2B\] { color: #E8A65E; }
+  html[data-tema="escuro"] .bg-\[\#F5E6DF\]:disabled { background-color: #3D2620; }
+  html[data-tema="escuro"] .text-\[\#A64B2A\]:disabled { color: #E9936F; }
+  html[data-tema="escuro"] .border-\[\#A64B2A\]:focus { border-color: #D27A52; }
+  html[data-tema="escuro"] .bg-\[\#E6C5B6\]:hover { background-color: #5E4338; }
+  html[data-tema="escuro"] .bg-\[\#EBD3C8\]:hover { background-color: #4A3229; }
+  html[data-tema="escuro"] .bg-\[\#EFE8DC\]:hover { background-color: #3A312B; }
+  html[data-tema="escuro"] .bg-\[\#F4EFE6\]:hover { background-color: #16120F; }
+  html[data-tema="escuro"] .bg-\[\#F5E6DF\]:hover { background-color: #3D2620; }
+  html[data-tema="escuro"] .bg-\[\#F5E6DF\]\/50:hover { background-color: #3D2620; }
+  html[data-tema="escuro"] .bg-\[\#F7F2EA\]:hover { background-color: #2E2722; }
+  html[data-tema="escuro"] .bg-\[\#FBECEB\]:hover { background-color: #3E2320; }
+  html[data-tema="escuro"] .border-\[\#A64B2A\]:hover { border-color: #D27A52; }
+  html[data-tema="escuro"] .border-\[\#B5382A\]:hover { border-color: #D0604F; }
+  html[data-tema="escuro"] .border-\[\#C97A2B\]:hover { border-color: #D9963F; }
+  html[data-tema="escuro"] .text-\[\#241D19\]:hover { color: #F4EDE4; }
+  html[data-tema="escuro"] .text-\[\#85391E\]:hover { color: #E9936F; }
+  html[data-tema="escuro"] .text-\[\#A64B2A\]:hover { color: #E9936F; }
+  html[data-tema="escuro"] .text-\[\#B5382A\]:hover { color: #F07A68; }
+  html[data-tema="escuro"] .bg-\[\#E0A15C\] { color: #241D19; }
+`;
+function temaInicial() {
+    try {
+        const salvo = localStorage.getItem(TEMA_STORAGE);
+        if (salvo === "claro" || salvo === "escuro")
+            return salvo;
+    }
+    catch (e) {
+    }
+    const escuroDoCelular = typeof window !== "undefined" && !!(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    const inicial = escuroDoCelular ? "escuro" : "claro";
+    try {
+        localStorage.setItem(TEMA_STORAGE, inicial);
+    }
+    catch (e) {
+    }
+    return inicial;
+}
 function App() {
     const [activeTab, setActiveTab] = (0, react_1.useState)("inicio");
+    const [tema, setTema] = (0, react_1.useState)(temaInicial);
+    (0, react_1.useEffect)(() => {
+        document.documentElement.dataset.tema = tema;
+        document.documentElement.style.colorScheme = tema === "escuro" ? "dark" : "light";
+    }, [tema]);
+    const alternarTema = () => {
+        const proximo = tema === "escuro" ? "claro" : "escuro";
+        setTema(proximo);
+        try {
+            localStorage.setItem(TEMA_STORAGE, proximo);
+        }
+        catch (e) {
+        }
+    };
     const [despensaFilter, setDespensaFilter] = (0, react_1.useState)("todos");
     const [despensaAmbiente, setDespensaAmbiente] = (0, react_1.useState)("Todos");
     const [cookFocusItem, setCookFocusItem] = (0, react_1.useState)(null);
@@ -10418,6 +10610,7 @@ function App() {
                         setToast(null);
                     }, className: "shrink-0 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[#F1C79A] font-bold" }, toast.acao.rotulo)))),
             react_1.default.createElement("header", { className: "sticky top-0 z-30 bg-[#A64B2A] text-[#FAF7F2] shadow-md" },
+                react_1.default.createElement("style", null, ESTILO_TEMA_ESCURO),
                 react_1.default.createElement("div", { className: "max-w-6xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-3" },
                     react_1.default.createElement("div", { className: "flex items-center gap-2.5 min-w-0" },
                         react_1.default.createElement("h1", { className: "m-0 leading-none" },
@@ -10426,6 +10619,7 @@ function App() {
                             "v",
                             VERSAO_APP)),
                     react_1.default.createElement("div", { className: "flex items-center gap-2 min-w-0" },
+                        react_1.default.createElement("button", { type: "button", onClick: alternarTema, "aria-label": tema === "escuro" ? "Usar tema claro" : "Usar tema escuro", title: tema === "escuro" ? "Usar tema claro" : "Usar tema escuro", className: "shrink-0 w-8 h-8 rounded-full bg-[#FAF7F2]/10 hover:bg-[#FAF7F2]/20 border border-dashed border-[#FAF7F2]/35 flex items-center justify-center transition-colors" }, tema === "escuro" ? react_1.default.createElement(lucide_react_1.Sun, { className: "w-4 h-4", "aria-hidden": "true" }) : react_1.default.createElement(lucide_react_1.Moon, { className: "w-4 h-4", "aria-hidden": "true" })),
                         familiaLocal && familiaLocal.membroId ? (react_1.default.createElement("span", { className: "px-2.5 py-1 rounded-lg bg-[#FAF7F2]/15 border border-dashed border-[#FAF7F2]/35 text-xs font-semibold max-w-[170px] truncate", title: "Pessoa deste aparelho" }, usuarioAtivo ? `${emojiDoMembro(usuarioAtivo)} ${usuarioAtivo.nome}` : "👀 Visitante")) : (react_1.default.createElement("label", { className: "flex items-center gap-1.5 text-xs text-[#FAF7F2]/80 min-w-0" },
                             react_1.default.createElement("span", { className: "hidden sm:inline shrink-0" }, "Quem est\u00E1 usando:"),
                             react_1.default.createElement("select", { value: usuarioAtivo ? usuarioAtivo.id : "", onChange: (e) => handleTrocarUsuario(e.target.value), className: "max-w-[150px] px-2 py-1 rounded-lg bg-[#FAF7F2]/15 text-[#FAF7F2] text-xs font-semibold border border-dashed border-[#FAF7F2]/35 truncate", "aria-label": "Quem est\u00E1 usando o app" }, pessoasDaCasa(perfilAtivo).map((m) => (react_1.default.createElement("option", { key: m.id, value: m.id, className: "text-[#241D19]" },
@@ -10477,7 +10671,7 @@ function App() {
                 activeTab === "despensa" && (react_1.default.createElement(DespensaVozTab, { estoque: db.estoque, setEstoque: setEstoque, initialFilter: despensaFilter, initialAmbiente: despensaAmbiente, podeDespensa: permsAtivas.despensa, onAddToMarket: handleAddToMarket, notify: notify, paresDistintos: db.paresDistintos || [], onUnificarDuplicata: handleUnificarDuplicata, onMarcarDiferentes: handleMarcarDiferentes })),
                 activeTab === "cozinha" && (react_1.default.createElement(CozinhaMarmitasTab, { estoque: db.estoque, setEstoque: setEstoque, marmitas: db.marmitas, setMarmitas: setMarmitas, receitas: db.receitas, setReceitas: setReceitas, focusItem: cookFocusItem, focusRecipeId: cookFocusRecipeId, onFocusConsumed: () => setCookFocusRecipeId(null), podeCozinhar: permsAtivas.cozinha, pessoas: pessoasDaCasa(perfilAtivo), onAdicionarFaltantes: handleAddManyToMarket, favoritas: db.receitasFavoritas || [], setFavoritas: setReceitasFavoritas, restricoes: perfilAtivo.restricoesAlimentares || [], foco: perfilAtivo.focoNutricional || "", objetivos: perfilAtivo.objetivosMes || [], notify: notify })),
                 activeTab === "mercado" && (react_1.default.createElement(MercadoScannerTab, { listaCompras: db.listaCompras, setListaCompras: setListaCompras, estoque: db.estoque, setEstoque: setEstoque, setCompras: setCompras, setCentroCustos: setCentroCustos, notify: notify, compras: db.compras, podeCompras: permsAtivas.compras, onCicloCompras: aplicarCicloCompras, podeNotas: permsAtivas.notas })),
-                activeTab === "perfis" && (react_1.default.createElement(PerfisDadosTab, { onResetarConta: handleResetarConta, familia: familiaLocal, statusSync: statusSync, onConectarFamilia: handleConectarFamilia, onSincronizarFamilia: () => (familiaLocal ? enviarFamilia() : notify("Conecte a família primeiro.")), onConvidarMembro: handleConvidarMembro, onSairFamilia: handleSairFamilia, perfis: db.perfis, setPerfis: setPerfis, perfilAtivoId: db.perfilAtivoId, onCicloCompras: aplicarCicloCompras, onExportDatabaseJson: handleExportDatabaseJson, onImportDatabaseJson: handleImportDatabaseJson, onResetBaseV2: handleResetBaseV2, notify: notify, usuarioAtivo: usuarioAtivo, permissoes: permsAtivas, compras: db.compras, estoque: db.estoque, setCompras: setCompras, setEstoque: setEstoque, setCentroCustos: setCentroCustos, lembretes: db.lembretes, onLembretes: (lista) => permsAtivas.lembretes
+                activeTab === "perfis" && (react_1.default.createElement(PerfisDadosTab, { onResetarConta: handleResetarConta, familia: familiaLocal, statusSync: statusSync, onConectarFamilia: handleConectarFamilia, onSincronizarFamilia: () => (familiaLocal ? enviarFamilia() : notify("Conecte a família primeiro.")), onConvidarMembro: handleConvidarMembro, onSairFamilia: handleSairFamilia, perfis: db.perfis, setPerfis: setPerfis, perfilAtivoId: db.perfilAtivoId, onCicloCompras: aplicarCicloCompras, onExportDatabaseJson: handleExportDatabaseJson, onImportDatabaseJson: handleImportDatabaseJson, onResetBaseV2: handleResetBaseV2, notify: notify, usuarioAtivo: usuarioAtivo, permissoes: permsAtivas, compras: db.compras, estoque: db.estoque, setCompras: setCompras, gasBotijao: gasDaCasa(perfilAtivo) ? db.gasBotijao : null, setGasBotijao: setGasBotijao, gasTipo: gasDaCasa(perfilAtivo) || "botijao", podeGastosGas: permsAtivas.notas, setEstoque: setEstoque, setCentroCustos: setCentroCustos, lembretes: db.lembretes, onLembretes: (lista) => permsAtivas.lembretes
                         ? setDb((p) => ({ ...p, lembretes: lista }))
                         : notify(msgSemPermissao("lembretes")) }))))));
 }
