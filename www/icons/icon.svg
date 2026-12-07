@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+<rect width="512" height="512" fill="#A64B2A"/>
+<circle cx="256" cy="256" r="196" fill="none" stroke="#C8B9A6" stroke-width="5" stroke-dasharray="16 12" opacity="0.85"/>
+<g transform="translate(256 256) scale(7.1) translate(-24 -24)">
+<circle cx="24" cy="24" r="22.5" fill="#FAF7F2" stroke="#241D19" stroke-width="1.5"/>
+<circle cx="24" cy="24" r="19.25" fill="none" stroke="#241D19" stroke-width="0.75" opacity="0.5"/>
+<g stroke-linejoin="round">
+<path d="M24 24V8.5A15.5 15.5 0 0 1 39.5 24Z" fill="#465942" stroke="#FAF7F2" stroke-width="1.5"/>
+<path d="M24 24H39.5A15.5 15.5 0 0 1 24 39.5Z" fill="#C97A2B" stroke="#FAF7F2" stroke-width="1.5"/>
+<path d="M24 24H8.5A15.5 15.5 0 0 1 24 8.5Z" fill="#A64B2A" stroke="#FAF7F2" stroke-width="1.5"/>
+<path d="M23.2 24.8V39.3A14.7 14.7 0 0 1 8.7 24.8Z" fill="#FAF7F2" stroke="#DDD2C2" stroke-width="0.9"/>
+</g>
+<g fill="#C8B9A6">
+<ellipse cx="15.5" cy="28.6" rx="1.35" ry="0.6" transform="rotate(-28 15.5 28.6)"/>
+<ellipse cx="19.8" cy="28.4" rx="1.35" ry="0.6" transform="rotate(18 19.8 28.4)"/>
+<ellipse cx="14.4" cy="33.2" rx="1.35" ry="0.6" transform="rotate(32 14.4 33.2)"/>
+<ellipse cx="19.4" cy="33.4" rx="1.35" ry="0.6" transform="rotate(-12 19.4 33.4)"/>
+</g></g></svg>

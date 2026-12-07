@@ -1,6 +1,6 @@
 {
   "appId": "com.rende.app",
-  "appName": "Rende!",
+  "appName": "Rende.cozinha",
   "webDir": "www",
   "server": {
     "androidScheme": "https"
