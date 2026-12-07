@@ -1,4 +1,7 @@
-name: Build APK
+name: Gerar APK (Android)
+
+# Roda a cada envio para a branch main/master ou pelo botao "Run workflow" na aba Actions.
+# O APK fica em Actions > (execucao) > Artifacts > rende-cozinha-apk
 
 on:
   push:
@@ -20,7 +23,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Instalar dependências
+      - name: Instalar dependencias
         run: npm install
 
       - name: Gerar projeto Android
@@ -28,14 +31,31 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Compilar APK de depuração
+      - name: Aplicar o icone do Rende.cozinha
+        run: |
+          command -v convert >/dev/null || (sudo apt-get update -y && sudo apt-get install -y imagemagick)
+          RES=android/app/src/main/res
+          for par in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            pasta="${par%%:*}"; tam="${par##*:}"
+            mkdir -p "$RES/mipmap-$pasta"
+            convert www/icons/icon-512.png -resize "${tam}x${tam}" "$RES/mipmap-$pasta/ic_launcher.png"
+            convert www/icons/icon-512.png -resize "${tam}x${tam}" "$RES/mipmap-$pasta/ic_launcher_round.png"
+            convert www/icons/icon-512.png -resize "${tam}x${tam}" "$RES/mipmap-$pasta/ic_launcher_foreground.png"
+          done
+          # tira o icone adaptavel padrao do Capacitor para valer o PNG acima
+          rm -f "$RES/mipmap-anydpi-v26/ic_launcher.xml" "$RES/mipmap-anydpi-v26/ic_launcher_round.xml"
+
+      - name: Compilar APK de depuracao
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
+      - name: Renomear o APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk rende-cozinha-v3.0.apk
+
       - name: Enviar APK
         uses: actions/upload-artifact@v4
         with:
-          name: rende-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: rende-cozinha-apk
+          path: rende-cozinha-v3.0.apk

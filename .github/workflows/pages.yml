@@ -1,5 +1,7 @@
 name: Publicar PWA (GitHub Pages)
 
+# Publica a pasta www/ como site. Ative em Settings > Pages > Source: GitHub Actions.
+
 on:
   push:
     branches: [main, master]
