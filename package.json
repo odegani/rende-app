@@ -1,17 +1,13 @@
 {
-  "name": "rende-cozinha",
-  "version": "3.0.0",
+  "name": "rende-android",
+  "version": "3.1.1",
   "private": true,
-  "description": "Rende.cozinha v3.0 (ecossistema Rende): empacotado para Android com Capacitor e publicado como PWA",
-  "scripts": {
-    "montar": "node ferramentas/montar-index.js"
-  },
+  "description": "Rende.cozinha v3.1.1 empacotado para Android com Capacitor (e publicado como PWA)",
   "dependencies": {
     "@capacitor/android": "6.1.2",
     "@capacitor/core": "6.1.2"
   },
   "devDependencies": {
-    "@capacitor/cli": "6.1.2",
-    "typescript": "6.0.3"
+    "@capacitor/cli": "6.1.2"
   }
 }
