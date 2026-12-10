@@ -220,7 +220,8 @@ const CICLO_DIAS_PADRAO = 30;
 const CICLO_DIAS_MIN = 1;
 const CICLO_DIAS_MAX = 90;
 const CICLO_ANTECEDENCIA_DIAS = 5;
-const VERSAO_APP = "3.0";
+const VERSAO_APP = "3.1.1"; // v3.1.1 · Base de testes (SemVer MAIOR.MENOR.CORREÇÃO). Inclui o freezer da 3.1: sem repetidos, marmitas inteiras e formato (prato montado / porção avulsa)
+const VERSAO_BANCO = "3.1.0"; // Formato do banco (db.versao). Só muda quando campos do db mudam; 3.1.0 = marmitas com formato e porções inteiras
 const NOME_APP = "Rende.cozinha";
 const NOME_APP_LOGO = "rende.cozinha";
 const FAMILIA_CODIGO_ENTRADA = "3461";
@@ -1726,6 +1727,86 @@ function parseDataQualquer(s) {
         return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
     return null;
 }
+// ── v3.1 · MARMITAS: formato, chave única e PEPS no freezer ─────────────
+// formato: "completa" = prato montado | "avulsa" = só um item (arroz, feijão, carne...)
+const FORMATOS_MARMITA = {
+    completa: { rotulo: "Prato montado", emoji: "\u{1F371}", dica: "A refeição inteira no mesmo pote." },
+    avulsa: { rotulo: "Porção avulsa", emoji: "\u{1F963}", dica: "Só um item (arroz, feijão, carne...) para montar o prato na hora." },
+};
+const TERMOS_PORCAO_AVULSA = ["arroz", "feijao", "carne", "frango", "peixe", "legume", "legumes", "pure", "farofa", "molho",
+    "macarrao", "strogonoff", "estrogonofe", "file", "sobrecoxa", "coxa", "linguica", "batata", "mandioca", "aipim",
+    "abobora", "brocolis", "cenoura", "lentilha", "grao", "quinoa", "cuscuz", "polenta", "almondega", "almondegas", "bife", "costela", "ovo"];
+function limparNomeMarmita(nome) {
+    return String(nome || "").replace(/\s*\(\s*\d+(?:[.,]\d+)?\s*x\s*\)\s*$/i, "").trim();
+}
+function inferirFormatoMarmita(nome) {
+    const bruto = String(nome || "").toLowerCase();
+    if (!bruto.trim()) return "completa";
+    if (/\s(com|e|mais)\s|\+|,|\//.test(` ${bruto} `)) return "completa";
+    const primeira = normalizarNome(bruto).split(" ")[0] || "";
+    return TERMOS_PORCAO_AVULSA.includes(primeira) ? "avulsa" : "completa";
+}
+function formatoMarmitaValido(f, nome) {
+    return FORMATOS_MARMITA[f] ? f : inferirFormatoMarmita(nome);
+}
+function publicoMarmita(p) {
+    const t = String(p || "").trim();
+    return !t || t === "Família" ? "Família Completa" : t;
+}
+function porcoesInteiras(v) {
+    const n = Number(v) || 0;
+    return n > 0 ? Math.max(1, Math.round(n)) : 0;
+}
+// Mesma receita + mesmo formato + mesmo público = mesmo cartão no freezer
+function chaveMarmita(m) {
+    return [normalizarNome(limparNomeMarmita(m.nome)), formatoMarmitaValido(m.formato, m.nome), normalizarNome(publicoMarmita(m.publico))].join("|");
+}
+function vencimentoLote(m) {
+    const feito = parseDataQualquer(m.dataProducao);
+    if (!feito) return null;
+    return addDias(feito, Number(m.validadeDias) || 30);
+}
+// Junta lotes novos aos existentes: mesma chave + mesmo dia de produção soma no mesmo registro
+function guardarLotesNoFreezer(lista, novos) {
+    let atual = Array.isArray(lista) ? [...lista] : [];
+    let juntados = 0;
+    (novos || []).forEach((n) => {
+        const lote = {
+            ...n,
+            nome: limparNomeMarmita(n.nome),
+            formato: formatoMarmitaValido(n.formato, n.nome),
+            publico: publicoMarmita(n.publico),
+            porcoes: porcoesInteiras(n.porcoes) || 1,
+            dataProducao: n.dataProducao || hojeISO(),
+        };
+        const chave = chaveMarmita(lote);
+        const idx = atual.findIndex((m) => chaveMarmita(m) === chave && String(m.dataProducao || "") === String(lote.dataProducao));
+        if (idx >= 0) {
+            const ex = atual[idx];
+            atual[idx] = { ...ex, porcoes: porcoesInteiras(ex.porcoes) + lote.porcoes, receitaId: ex.receitaId || lote.receitaId || null };
+            juntados += 1;
+        }
+        else {
+            atual = [lote, ...atual];
+        }
+    });
+    return { lista: atual, juntados };
+}
+// Agrupa os lotes para a tela: um cartão por receita/formato/público, o que vence antes sai primeiro (PEPS)
+function agruparMarmitas(marmitas) {
+    const mapa = new Map();
+    (marmitas || []).forEach((m) => {
+        if (!(Number(m.porcoes) > 0)) return;
+        const k = chaveMarmita(m);
+        if (!mapa.has(k)) mapa.set(k, { chave: k, nome: limparNomeMarmita(m.nome), formato: formatoMarmitaValido(m.formato, m.nome), publico: publicoMarmita(m.publico), lotes: [] });
+        mapa.get(k).lotes.push(m);
+    });
+    const ordemData = (m) => { const v = vencimentoLote(m); return v ? v.getTime() : Number.MAX_SAFE_INTEGER; };
+    return [...mapa.values()].map((g) => {
+        const lotes = [...g.lotes].sort((x, y) => ordemData(x) - ordemData(y));
+        return { ...g, lotes, primeiro: lotes[0], total: lotes.reduce((s, m) => s + porcoesInteiras(m.porcoes), 0), criadoPor: lotes[0].criadoPor, observacao: (lotes.find((m) => m.observacao) || {}).observacao || "" };
+    }).sort((x, y) => ordemData(x.primeiro) - ordemData(y.primeiro));
+}
 function rotuloValidadeLote(m) {
     const feito = parseDataQualquer(m.dataProducao);
     if (!feito)
@@ -2928,6 +3009,7 @@ function mensagemErroFamilia(e) {
 function normalizeDatabase(raw) {
     const base = createInitialDatabase();
     const db = { ...base, ...(raw || {}) };
+    db.versao = VERSAO_BANCO; // v3.1.1: carimba o formato do banco (backups antigos chegam como 2.3.0)
     ["perfis", "estoque", "marmitas", "receitas", "listaCompras", "compras"].forEach((k) => {
         if (!Array.isArray(db[k]))
             db[k] = base[k];
@@ -2958,7 +3040,14 @@ function normalizeDatabase(raw) {
         quantidade: numeroOu(it.quantidade, 1),
         precoEstimado: numeroOu(it.precoEstimado, 0),
     }));
-    db.marmitas = db.marmitas.map((m) => ({ ...m, porcoes: numeroOu(m.porcoes, 0) }));
+    db.marmitas = db.marmitas.map((m) => ({
+        ...m,
+        nome: limparNomeMarmita(m.nome),
+        porcoes: porcoesInteiras(numeroOu(m.porcoes, 0)),
+        formato: formatoMarmitaValido(m.formato, m.nome),
+        publico: publicoMarmita(m.publico),
+        receitaId: m.receitaId || null,
+    }));
     if (db.perfis.length === 0)
         db.perfis = base.perfis;
     db.centro_custos =
@@ -7370,7 +7459,7 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
         if (onFocusConsumed)
             onFocusConsumed();
     }, [focusRecipeId]);
-    const [loteForm, setLoteForm] = (0, react_1.useState)({
+    const LOTE_FORM_VAZIO = {
         nome: "",
         publico: "Família Completa",
         porcoes: 4,
@@ -7378,7 +7467,13 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
         observacao: "",
         baixaInsumos: true,
         insumosUsados: {},
-    });
+        formato: "completa",
+        formatoManual: false,
+        receitaId: null,
+        sugestaoDispensada: "",
+        insumosEditados: false,
+    };
+    const [loteForm, setLoteForm] = (0, react_1.useState)(LOTE_FORM_VAZIO);
     const [recForm, setRecForm] = (0, react_1.useState)({
         titulo: "",
         tempo: "30 min",
@@ -7511,13 +7606,104 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
         setTextoNovaReceita("");
         setParecidaNR(null);
     };
-    const consumeMarmita = (id, delta) => {
-        setMarmitas((prev) => prev
-            .map((m) => m.id === id
-            ? { ...m, porcoes: Math.max(0, Number((Number(m.porcoes) + delta).toFixed(1))) }
-            : m)
-            .filter((m) => m.porcoes > 0));
+    // v3.1: consumo por cartão agrupado. Tirar = do lote que vence antes (PEPS). Pôr = no lote mais novo.
+    const consumeMarmita = (chave, delta) => {
+        setMarmitas((prev) => {
+            const grupo = agruparMarmitas(prev).find((g) => g.chave === chave);
+            if (!grupo) return prev;
+            if (delta > 0) {
+                const alvo = grupo.lotes[grupo.lotes.length - 1];
+                return prev.map((m) => (m.id === alvo.id ? { ...m, porcoes: porcoesInteiras(m.porcoes) + delta } : m));
+            }
+            let falta = Math.abs(delta);
+            const tirar = new Map();
+            grupo.lotes.forEach((m) => {
+                if (falta <= 0) return;
+                const q = Math.min(porcoesInteiras(m.porcoes), falta);
+                tirar.set(m.id, q);
+                falta -= q;
+            });
+            return prev
+                .map((m) => (tirar.has(m.id) ? { ...m, porcoes: porcoesInteiras(m.porcoes) - tirar.get(m.id) } : m))
+                .filter((m) => Number(m.porcoes) > 0);
+        });
     };
+    const gruposFreezer = (0, react_1.useMemo)(() => agruparMarmitas(marmitas), [marmitas]);
+    const resumoFormatos = gruposFreezer.reduce((acc, g) => ({ ...acc, [g.formato]: (acc[g.formato] || 0) + g.total }), {});
+    // v3.1: insumos sugeridos a partir da receita ligada (proporcional às marmitas)
+    const insumosDaReceita = (rec, porcoes) => {
+        if (!rec) return {};
+        const escala = Math.max(0.1, (Number(porcoes) || 1) / (Number(rec.rendimentoMarmitas) || 4));
+        const plano = planoReceita({ ingredientes: rec.ingredientes || [], estoque, escala });
+        const mapa = {};
+        plano.linhas.forEach((l) => (l.baixas || []).forEach((bx) => {
+            mapa[bx.id] = String(Math.round(((Number(mapa[bx.id]) || 0) + Number(bx.qtd)) * 100) / 100);
+        }));
+        return mapa;
+    };
+    const loteMesmoDia = (nome, formato, publico) => {
+        const k = chaveMarmita({ nome, formato, publico });
+        const hoje = hojeISO();
+        return marmitas.find((m) => chaveMarmita(m) === k && String(m.dataProducao || "") === hoje) || null;
+    };
+    const atualizarNomeLote = (nome) => {
+        setLoteForm((p) => ({
+            ...p,
+            nome,
+            receitaId: null,
+            formato: p.formatoManual ? p.formato : inferirFormatoMarmita(nome),
+            insumosUsados: p.receitaId && !p.insumosEditados ? {} : p.insumosUsados,
+        }));
+    };
+    const ligarReceitaLote = (rec) => {
+        setLoteForm((p) => {
+            const formato = p.formatoManual ? p.formato : inferirFormatoMarmita(rec.titulo);
+            const jaHoje = loteMesmoDia(rec.titulo, formato, p.publico);
+            return {
+                ...p,
+                nome: rec.titulo,
+                receitaId: rec.id,
+                formato,
+                porcoes: p.porcoes || rec.rendimentoMarmitas || 4,
+                insumosUsados: insumosDaReceita(rec, p.porcoes || rec.rendimentoMarmitas),
+                insumosEditados: false,
+                baixaInsumos: jaHoje ? false : p.baixaInsumos,
+            };
+        });
+    };
+    const mudarPorcoesLote = (valor) => {
+        setLoteForm((p) => {
+            const rec = p.receitaId ? receitas.find((r) => r.id === p.receitaId) : null;
+            return { ...p, porcoes: valor, insumosUsados: rec && !p.insumosEditados ? insumosDaReceita(rec, valor) : p.insumosUsados };
+        });
+    };
+    const abrirGuardarMarmitas = () => {
+        setLoteForm(LOTE_FORM_VAZIO);
+        setModalNovoLote(true);
+    };
+    const receitaLigadaLote = loteForm.receitaId ? receitas.find((r) => r.id === loteForm.receitaId) || null : null;
+    const sugestaoReceitaLote = !receitaLigadaLote && loteForm.nome.trim().length >= 3
+        ? buscarReceitaParecida(loteForm.nome, receitas)
+        : null;
+    const mostrarSugestaoLote = sugestaoReceitaLote && loteForm.sugestaoDispensada !== sugestaoReceitaLote.id
+        && normalizarNome(sugestaoReceitaLote.titulo) !== normalizarNome(loteForm.nome) ? sugestaoReceitaLote : null;
+    const grupoExistenteLote = loteForm.nome.trim()
+        ? gruposFreezer.find((g) => g.chave === chaveMarmita({ nome: loteForm.nome, formato: loteForm.formato, publico: loteForm.publico })) || null
+        : null;
+    const loteHojeExistente = loteForm.nome.trim() ? loteMesmoDia(loteForm.nome, loteForm.formato, loteForm.publico) : null;
+    const insumosOrdenados = (() => {
+        const tokens = new Set([
+            ...palavrasUteis(loteForm.nome),
+            ...((receitaLigadaLote && receitaLigadaLote.ingredientes) || []).flatMap((i) => palavrasUteis(i.nome)),
+        ]);
+        const relevancia = (it) => (Number(loteForm.insumosUsados[it.id]) > 0 ? 2 : 0) + (palavrasUteis(it.nome).some((t) => tokens.has(t)) ? 1 : 0);
+        return estoque
+            .filter((e) => Number(e.quantidade) > 0)
+            .map((it) => ({ it, r: relevancia(it) }))
+            .sort((x, y) => y.r - x.r)
+            .slice(0, 30)
+            .map((x) => x.it);
+    })();
     const handleConcluirProducao = ({ receitasSel, mult, dataISO, baixas }) => {
         if (!podeCozinhar)
             return notify(msgSemPermissao("cozinha"));
@@ -7528,13 +7714,15 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
         const lotes = receitasSel.map((r, i) => ({
             id: `marm-${Date.now()}-${i}`,
             nome: r.titulo,
-            publico: "Família",
-            porcoes: Math.max(0.5, Math.round((Number(r.rendimentoMarmitas) || 4) * mult)),
+            receitaId: r.id || null,
+            formato: inferirFormatoMarmita(r.titulo),
+            publico: "Família Completa",
+            porcoes: Math.max(1, Math.round((Number(r.rendimentoMarmitas) || 4) * mult)),
             validadeDias: PORCAO_VALIDADE_PRODUCAO,
             dataProducao: dataISO,
             observacao: "Produção em lote",
         }));
-        setMarmitas((prev) => [...lotes, ...prev]);
+        setMarmitas((prev) => guardarLotesNoFreezer(prev, lotes).lista);
         setProducaoAberta(false);
         notify(`Produção pronta: ${lotes.length} ${lotes.length === 1 ? "receita guardada" : "receitas guardadas"} no freezer e ingredientes descontados.`);
     };
@@ -7544,17 +7732,20 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
             return notify(msgSemPermissao("cozinha"));
         if (!loteForm.nome.trim())
             return;
-        setMarmitas((prev) => [
+        const somouNoMesmo = !!loteHojeExistente;
+        setMarmitas((prev) => guardarLotesNoFreezer(prev, [
             {
                 id: `marm-${Date.now()}`,
                 nome: loteForm.nome.trim(),
+                receitaId: loteForm.receitaId || null,
+                formato: loteForm.formato,
                 publico: loteForm.publico,
-                porcoes: Math.max(0.5, Number(loteForm.porcoes) || 1),
+                porcoes: porcoesInteiras(loteForm.porcoes) || 1,
                 validadeDias: Number(loteForm.validadeDias) || 30,
+                dataProducao: hojeISO(),
                 observacao: loteForm.observacao.trim(),
             },
-            ...prev,
-        ]);
+        ]).lista);
         if (loteForm.baixaInsumos) {
             setEstoque((prev) => prev.map((it) => {
                 const used = Number(loteForm.insumosUsados[it.id]) || 0;
@@ -7567,16 +7758,8 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
             }));
         }
         setModalNovoLote(false);
-        setLoteForm({
-            nome: "",
-            publico: "Família Completa",
-            porcoes: 4,
-            validadeDias: 30,
-            observacao: "",
-            baixaInsumos: true,
-            insumosUsados: {},
-        });
-        notify("Novo lote congelado adicionado ao Freezer!");
+        setLoteForm(LOTE_FORM_VAZIO);
+        notify(somouNoMesmo ? "Somado ao lote de hoje no freezer, sem criar cartão repetido." : "Marmitas guardadas no freezer!");
     };
     const handleFinishRecipe = (addMarmitasToFreezer) => {
         if (!podeCozinhar)
@@ -7595,20 +7778,19 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
             : "";
         if (addMarmitasToFreezer) {
             const porcoesGeradas = Math.max(1, Math.round((activeRecipe.rendimentoMarmitas || 4) * scaleMultiplier));
-            setMarmitas((prev) => {
-                var _d;
-                return [
-                    {
-                        id: `marm-rec-${Date.now()}`,
-                        nome: `${activeRecipe.titulo} (${scaleMultiplier}x)`,
-                        publico: "Família Completa",
-                        porcoes: porcoesGeradas,
-                        validadeDias: 30,
-                        observacao: ((_d = activeRecipe.adaptacoes) === null || _d === void 0 ? void 0 : _d.bebe1a6m) || "Preparado pelo passo a passo",
-                    },
-                    ...prev,
-                ];
-            });
+            setMarmitas((prev) => guardarLotesNoFreezer(prev, [
+                {
+                    id: `marm-rec-${Date.now()}`,
+                    nome: activeRecipe.titulo,
+                    receitaId: activeRecipe.id || null,
+                    formato: inferirFormatoMarmita(activeRecipe.titulo),
+                    publico: "Família Completa",
+                    porcoes: porcoesGeradas,
+                    validadeDias: 30,
+                    dataProducao: hojeISO(),
+                    observacao: "Preparado pelo passo a passo",
+                },
+            ]).lista);
             notify(`Receita concluída (${scaleMultiplier}x)! Estoque atualizado e +${porcoesGeradas} marmitas enviadas ao freezer.${avisoFaltas}`);
         }
         else {
@@ -7738,29 +7920,35 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
                         "Marmitas Prontas no Freezer",
                         react_1.default.createElement(HelpTip, { text: AJUDA.freezer })),
                     react_1.default.createElement("p", { className: "text-xs text-[#6E6259]" }, "Refei\u00E7\u00F5es prontas que fazem sua semana render mais tempo.")),
-                react_1.default.createElement("button", { onClick: () => setModalNovoLote(true), className: "px-4 py-2 rounded-xl bg-[#A64B2A] hover:bg-[#85391E] text-white text-xs font-semibold flex items-center gap-1.5 self-start" },
+                react_1.default.createElement("button", { onClick: abrirGuardarMarmitas, className: "px-4 py-2 rounded-xl bg-[#A64B2A] hover:bg-[#85391E] text-white text-xs font-semibold flex items-center gap-1.5 self-start" },
                     react_1.default.createElement(lucide_react_1.Plus, { className: "w-4 h-4" }),
                     " Guardar marmitas"),
                 react_1.default.createElement("button", { type: "button", onClick: () => setProducaoAberta(true), className: "px-4 py-2 rounded-xl bg-[#FAF7F2] border border-[#A64B2A] text-[#A64B2A] hover:bg-[#F5E6DF] text-xs font-semibold flex items-center gap-1.5 self-start" },
                     react_1.default.createElement(lucide_react_1.Utensils, { className: "w-4 h-4" }),
                     " Planejar produ\u00E7\u00E3o")),
-            react_1.default.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5" }, marmitas.map((m) => (react_1.default.createElement("div", { key: m.id, className: "relative p-4 rounded-2xl bg-[#F7F2EA] border border-[#DDD2C2] flex flex-col justify-between gap-3" },
-                react_1.default.createElement(SeloAutor, { membroId: m.criadoPor }),
+            gruposFreezer.length > 0 && (react_1.default.createElement("div", { className: "flex flex-wrap items-center gap-2 text-[11px] text-[#6E6259]" },
+                Object.keys(FORMATOS_MARMITA).filter((f) => resumoFormatos[f]).map((f) => (react_1.default.createElement("span", { key: f, className: "px-2.5 py-1 rounded-full bg-[#EFE8DC] border border-[#DDD2C2] font-semibold text-[#241D19]", title: FORMATOS_MARMITA[f].dica },
+                    FORMATOS_MARMITA[f].emoji, " ", resumoFormatos[f], " ", FORMATOS_MARMITA[f].rotulo.toLowerCase())))),
+            gruposFreezer.length === 0 && (react_1.default.createElement("p", { className: "text-xs text-[#6E6259] p-4 rounded-xl bg-[#F7F2EA] border border-dashed border-[#C8B9A6]" }, "Freezer vazio. Guarde marmitas prontas ou planeje uma produ\u00E7\u00E3o.")),
+            react_1.default.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5" }, gruposFreezer.map((g) => (react_1.default.createElement("div", { key: g.chave, className: "relative p-4 rounded-2xl bg-[#F7F2EA] border border-[#DDD2C2] flex flex-col justify-between gap-3" },
+                react_1.default.createElement(SeloAutor, { membroId: g.criadoPor }),
                 react_1.default.createElement("div", null,
                     react_1.default.createElement("div", { className: "flex items-center justify-between gap-2 mb-1" },
-                        react_1.default.createElement(Badge, { variant: "blue" }, m.publico),
-                        react_1.default.createElement("span", { className: "text-[11px] text-[#6E6259]" }, rotuloValidadeLote(m))),
-                    react_1.default.createElement("h4", { className: "font-bold text-sm text-[#241D19]" }, m.nome),
-                    m.observacao && (react_1.default.createElement("p", { className: "text-xs text-[#6E6259] mt-1" }, m.observacao))),
-                react_1.default.createElement("div", { className: "pt-2.5 border-t border-[#EFE8DC] flex flex-wrap items-center justify-between gap-2" },
+                        react_1.default.createElement("div", { className: "flex items-center gap-1.5 flex-wrap" },
+                            react_1.default.createElement(Badge, { variant: "blue" }, g.publico),
+                            react_1.default.createElement("span", { className: "px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#F5E6DF] text-[#85391E]", title: FORMATOS_MARMITA[g.formato].dica }, FORMATOS_MARMITA[g.formato].emoji, " ", FORMATOS_MARMITA[g.formato].rotulo)),
+                        react_1.default.createElement("span", { className: "text-[11px] text-[#6E6259] shrink-0" }, rotuloValidadeLote(g.primeiro))),
+                    react_1.default.createElement("h4", { className: "font-bold text-sm text-[#241D19]" }, g.nome),
+                    g.lotes.length > 1 && (react_1.default.createElement("p", { className: "text-[11px] text-[#465942] mt-1 font-semibold" }, g.lotes.length, " lotes juntos \u00B7 o que vence antes sai primeiro")),
+                    g.observacao && (react_1.default.createElement("p", { className: "text-xs text-[#6E6259] mt-1" }, g.observacao))),
+                react_1.default.createElement("div", { className: "pt-2.5 border-t border-dashed border-[#C8B9A6] flex flex-wrap items-center justify-between gap-2" },
                     react_1.default.createElement("div", null,
-                        react_1.default.createElement("span", { className: "font-serif-editorial text-2xl font-extrabold text-[#A64B2A]" }, formatQty(m.porcoes)),
-                        react_1.default.createElement("span", { className: "text-xs text-[#6E6259] ml-1" }, "marmitas")),
+                        react_1.default.createElement("span", { className: "font-serif-editorial text-2xl font-extrabold text-[#A64B2A]" }, g.total),
+                        react_1.default.createElement("span", { className: "text-xs text-[#6E6259] ml-1" }, g.total === 1 ? "marmita" : "marmitas")),
                     react_1.default.createElement("div", { className: "flex items-center gap-1.5" },
-                        react_1.default.createElement("button", { onClick: () => consumeMarmita(m.id, -0.5), className: "px-2 py-1 rounded-lg bg-[#FAF7F2] border border-[#DDD2C2] text-[11px] font-semibold hover:border-[#C97A2B]", title: "Consumir meia por\u00E7\u00E3o" }, "-0,5"),
-                        react_1.default.createElement("button", { onClick: () => consumeMarmita(m.id, -1), className: "px-2.5 py-1 rounded-lg bg-[#FAF7F2] border border-[#DDD2C2] text-xs font-bold hover:border-[#B5382A] hover:text-[#B5382A]" }, "-1"),
-                        react_1.default.createElement("button", { onClick: () => consumeMarmita(m.id, 1), className: "p-1.5 rounded-lg bg-[#A64B2A] text-white hover:bg-[#85391E]" },
-                            react_1.default.createElement(lucide_react_1.Plus, { className: "w-3.5 h-3.5" }))))))))),
+                        react_1.default.createElement("button", { onClick: () => consumeMarmita(g.chave, -1), "aria-label": `Tirar 1 marmita de ${g.nome}`, className: "px-2.5 py-1 rounded-lg bg-[#FAF7F2] border border-[#DDD2C2] text-xs font-bold hover:border-[#B5382A] hover:text-[#B5382A]" }, "-1"),
+                        react_1.default.createElement("button", { onClick: () => consumeMarmita(g.chave, 1), "aria-label": `Adicionar 1 marmita de ${g.nome}`, className: "p-1.5 rounded-lg bg-[#A64B2A] text-white hover:bg-[#85391E]" },
+                            react_1.default.createElement(lucide_react_1.Plus, { className: "w-3.5 h-3.5" })))))))))),
         react_1.default.createElement(ProducaoLoteModal, { open: producaoAberta, onClose: () => setProducaoAberta(false), receitas: receitas, estoque: estoque, pessoas: pessoas, podeCozinhar: podeCozinhar, onAdicionarFaltantes: onAdicionarFaltantes, onConcluir: handleConcluirProducao, notify: notify, favoritas: favoritas, onFavoritar: toggleFavorita, restricoes: restricoes, foco: foco, objetivos: objetivos, iaDisponivel: iaConfigurada() }),
         react_1.default.createElement("div", { className: "bg-[#FAF7F2] rounded-2xl p-4 sm:p-5 md:p-6 border border-[#DDD2C2] shadow-xs space-y-4" },
             react_1.default.createElement("div", { className: "flex flex-col sm:flex-row sm:items-center justify-between gap-3" },
@@ -7876,7 +8064,21 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
             react_1.default.createElement("form", { onSubmit: handleSaveLote, className: "space-y-3.5" },
                 react_1.default.createElement("div", null,
                     react_1.default.createElement("label", { className: "block text-xs font-semibold mb-1" }, "O que voc\u00EA preparou? *"),
-                    react_1.default.createElement("input", { required: true, type: "text", value: loteForm.nome, onChange: (e) => setLoteForm({ ...loteForm, nome: e.target.value }), placeholder: "Ex: Feij\u00E3o Carioca Temperado ou Frango Desfiado", className: "w-full px-3.5 py-2 rounded-xl border border-[#DDD2C2] text-sm" })),
+                    react_1.default.createElement("input", { required: true, type: "text", value: loteForm.nome, onChange: (e) => atualizarNomeLote(e.target.value), placeholder: "Ex: Feij\u00E3o carioca ou Arroz, feij\u00E3o e frango", className: "w-full px-3.5 py-2 rounded-xl border border-[#DDD2C2] text-sm" }),
+                    mostrarSugestaoLote && (react_1.default.createElement("div", { className: "mt-2 p-2.5 rounded-xl bg-[#F5E6DF] border border-[#DDD2C2] flex flex-wrap items-center justify-between gap-2 text-xs" },
+                        react_1.default.createElement("span", { className: "text-[#241D19]" }, "\u00C9 a receita ", react_1.default.createElement("strong", null, "\u201C", mostrarSugestaoLote.titulo, "\u201D"), "?"),
+                        react_1.default.createElement("div", { className: "flex gap-1.5" },
+                            react_1.default.createElement("button", { type: "button", onClick: () => ligarReceitaLote(mostrarSugestaoLote), className: "px-2.5 py-1 rounded-lg bg-[#A64B2A] text-white font-bold hover:bg-[#85391E]" }, "Sim, usar"),
+                            react_1.default.createElement("button", { type: "button", onClick: () => setLoteForm((p) => ({ ...p, sugestaoDispensada: mostrarSugestaoLote.id })), className: "px-2.5 py-1 rounded-lg text-[#6E6259] font-semibold" }, "N\u00E3o")))),
+                    receitaLigadaLote && (react_1.default.createElement("p", { className: "mt-1.5 text-[11px] text-[#465942] font-semibold" }, "\u{1F517} Ligada \u00E0 receita da casa: ingredientes sugeridos abaixo.")),
+                    grupoExistenteLote && (react_1.default.createElement("p", { className: "mt-1.5 text-[11px] text-[#C97A2B] font-semibold" }, loteHojeExistente
+                        ? `J\u00E1 tem ${porcoesInteiras(loteHojeExistente.porcoes)} guardada(s) hoje: vai somar no mesmo cart\u00E3o. Se j\u00E1 descontou pelo \u201CCozinhar agora\u201D, deixe o desconto desmarcado.`
+                        : `J\u00E1 tem ${grupoExistenteLote.total} no freezer: este lote entra no mesmo cart\u00E3o.`))),
+                react_1.default.createElement("div", null,
+                    react_1.default.createElement("label", { className: "block text-xs font-semibold mb-1" }, "Como est\u00E1 guardada?"),
+                    react_1.default.createElement("div", { className: "grid grid-cols-2 gap-2", role: "radiogroup" }, Object.entries(FORMATOS_MARMITA).map(([id, f]) => (react_1.default.createElement("button", { key: id, type: "button", role: "radio", "aria-checked": loteForm.formato === id, onClick: () => setLoteForm((p) => ({ ...p, formato: id, formatoManual: true })), className: `px-3 py-2 rounded-xl border text-left text-xs transition-colors ${loteForm.formato === id ? "bg-[#F5E6DF] border-[#A64B2A] text-[#85391E]" : "bg-[#FAF7F2] border-[#DDD2C2] text-[#6E6259] hover:border-[#C97A2B]"}` },
+                        react_1.default.createElement("span", { className: "block font-bold" }, f.emoji, " ", f.rotulo),
+                        react_1.default.createElement("span", { className: "block text-[10px] leading-snug mt-0.5" }, id === "completa" ? "Arroz, feij\u00E3o e carne juntos" : "S\u00F3 arroz, s\u00F3 feij\u00E3o...")))))),
                 react_1.default.createElement("div", { className: "grid grid-cols-1 sm:grid-cols-3 gap-3" },
                     react_1.default.createElement("div", null,
                         react_1.default.createElement("label", { className: "block text-xs font-semibold mb-1" }, "P\u00FAblico"),
@@ -7886,7 +8088,7 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
                             react_1.default.createElement("option", { value: "Beb\u00EA (1a6m)" }, "Beb\u00EA (1a6m)"))),
                     react_1.default.createElement("div", null,
                         react_1.default.createElement("label", { className: "block text-xs font-semibold mb-1" }, "Quantas marmitas"),
-                        react_1.default.createElement("input", { type: "number", step: "0.5", value: loteForm.porcoes, onChange: (e) => setLoteForm({ ...loteForm, porcoes: e.target.value }), className: "w-full px-3 py-2 rounded-xl border border-[#DDD2C2] text-sm" })),
+                        react_1.default.createElement("input", { type: "number", inputMode: "numeric", step: "1", min: "1", value: loteForm.porcoes, onChange: (e) => mudarPorcoesLote(e.target.value.replace(/[^0-9]/g, "")), className: "w-full px-3 py-2 rounded-xl border border-[#DDD2C2] text-sm" })),
                     react_1.default.createElement("div", null,
                         react_1.default.createElement("label", { className: "block text-xs font-semibold mb-1" }, "Validade (dias)"),
                         react_1.default.createElement("input", { type: "number", value: loteForm.validadeDias, onChange: (e) => setLoteForm({ ...loteForm, validadeDias: e.target.value }), className: "w-full px-3 py-2 rounded-xl border border-[#DDD2C2] text-sm" }))),
@@ -7894,17 +8096,16 @@ function CozinhaMarmitasTab({ estoque, setEstoque, marmitas, setMarmitas, receit
                     react_1.default.createElement("label", { className: "flex items-center gap-2 text-xs font-bold text-[#A64B2A] cursor-pointer" },
                         react_1.default.createElement("input", { type: "checkbox", checked: loteForm.baixaInsumos, onChange: (e) => setLoteForm({ ...loteForm, baixaInsumos: e.target.checked }), className: "w-4 h-4 accent-[#A64B2A]" }),
                         "Descontar da despensa os ingredientes usados"),
-                    loteForm.baixaInsumos && (react_1.default.createElement("div", { className: "max-h-36 overflow-y-auto space-y-1.5 pt-2 border-t border-[#EFE8DC]" }, estoque
-                        .filter((e) => Number(e.quantidade) > 0)
-                        .slice(0, 12)
+                    loteForm.baixaInsumos && (react_1.default.createElement("div", { className: "max-h-36 overflow-y-auto space-y-1.5 pt-2 border-t border-dashed border-[#C8B9A6]" }, insumosOrdenados
                         .map((it) => (react_1.default.createElement("div", { key: it.id, className: "flex items-center justify-between text-xs" },
                         react_1.default.createElement("span", { className: "truncate pr-2" },
                             it.nome,
                             " (",
                             formatQty(it.quantidade, it.unidade),
                             ")"),
-                        react_1.default.createElement("input", { type: "number", step: "0.1", placeholder: "0", value: loteForm.insumosUsados[it.id] || "", onChange: (e) => setLoteForm((p) => ({
+                        react_1.default.createElement("input", { type: "number", step: normalizarNome(it.unidade) === "un" ? "1" : "0.1", min: "0", inputMode: "decimal", placeholder: "0", value: loteForm.insumosUsados[it.id] || "", onChange: (e) => setLoteForm((p) => ({
                                 ...p,
+                                insumosEditados: true,
                                 insumosUsados: { ...p.insumosUsados, [it.id]: e.target.value },
                             })), className: "w-16 px-2 py-1 rounded-lg border border-[#DDD2C2] bg-[#FAF7F2] text-right" }))))))),
                 react_1.default.createElement("div", { className: "flex justify-end gap-2 pt-2" },

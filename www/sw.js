@@ -1,5 +1,5 @@
-// Rende.cozinha — service worker (PWA offline). Mude CACHE_VERSAO a cada release para atualizar quem já instalou.
-const CACHE_VERSAO = 'rende-cozinha-v3.0';
+// Rende! — service worker (PWA offline). Mude CACHE_VERSAO a cada release para atualizar quem já instalou.
+const CACHE_VERSAO = 'rende-v3.1.1'; // acompanhe sempre o VERSAO_APP do index.html
 const CASCA = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (evento) => {
