@@ -1,7 +1,46 @@
 # Histórico de versões · rende.cozinha
 
-Esquema da casa: **3** = ideia central · **1** = padrão visual · **1** = UX/UI.
+Esquema da casa: **3** = ideia central · **1** = padrão visual · **2** = UX/UI.
 Publicações da mesma versão: b1, b2… (no `sw.js` e no `versionCode` do Android).
+
+---
+
+## 3.1.2 · publicação 1 (b1) · 11/12/2026
+
+Rodadas R1 a R11 do caderno (Parte A). As fotos das receitas e o envio de fotos para a família ficam para a 3.1.3 (Parte B).
+
+### Início (R1)
+- Nova ordem: resumo → banner → "Como está a casa hoje" → Primeiros passos → Cozinhar o que vence primeiro → fim do ciclo e Conferência rápida → Dicas → itens repetidos.
+- Primeiros passos começa aberto. Quando os 5 passos terminam, aparece um parabéns com foto, que some no "Oba, entendi".
+- "Cozinhar o que vence primeiro" só aparece se algo estiver vencendo, já vem aberto e mostra as receitas como banners com ilustração do prato, selo "vence em N dias" e "Ver receita".
+- Saíram do Início o título "Mais da casa", o gás, o ciclo de compras e o desempenho do mês. Uma linha nova, "Fogão e gás", leva direto ao grupo na Casa.
+- Os cartões do banner ganharam ícone e as Novidades ganharam foto.
+
+### Arraste (R2)
+- O card acompanha o dedo até cerca de 75% da largura, com "‹ Acabando" ou "Encher ›" aparecendo por trás.
+- Ao soltar, a quantidade é gravada e aparece um aviso com Desfazer por 10 s. Arrastar até o fim à esquerda zera o item e manda para a lista.
+- Um toque abre os botões − e + (44 px). No teclado: Enter abre os botões e as setas ajustam.
+- Na Conferência rápida, só o 1º card balança, nas 3 primeiras aberturas, e para depois do 1º arraste. Quem pede "reduzir movimento" vê uma dica escrita no lugar.
+- Na Conferência rápida, o botão "Acabou" e o campo de número deram lugar aos cards. Item que já está na lista mostra "Na lista ✓".
+- Correção: sem nota fiscal, um item no mínimo não aparece mais como "Cheio!".
+
+### Casa (R3)
+- Grupo próprio "Fogão e gás". Recolhido, mostra o botijão, os dias que faltam em número grande e a "Próxima compra · Seg. 14 de dezembro" na cor do aviso. No gás encanado, mostra o custo médio por mês.
+- Sem dados suficientes: "Registre a 2ª troca para prever" e o botão "Registrar troca" no próprio card, com Desfazer.
+- Restrições alimentares viraram um grupo separado.
+- "Notas fiscais e histórico" passou a se chamar "Compras e notas fiscais" e agora traz o Ciclo de compras.
+
+### Despensa (R4 e R11)
+- Zonas compactas (Seca · Geladeira · Freezer · Limpeza), com ícone, %, barrinha e bolinha com o número de itens vencendo. A zona escolhida fica destacada em Barro, e tocar nela de novo volta para "Todos".
+- Botão "Recolher todas / Abrir todas". No começo, ficam abertas só as categorias com algo acabando ou vencendo. Com busca ou filtro, todas abrem.
+
+### Ilustrações e fotos (R5 a R10)
+- 8 ilustrações de prato (arroz e feijão, carnes, aves, peixes, massas, sopas e caldos, saladas e legumes, doces e bolos) nas cartas da Cozinha e nos banners do Início.
+- Fotos reais nas telas vazias (despensa, freezer, lista e receitas), nas Novidades e no parabéns, com o crédito do autor. No tema escuro, as fotos ficam um pouco mais escuras.
+
+### Publicação
+- `sw.js`: `rende-v3.1.2-b1`. Ele guarda as fotos de `imagens/` quando elas existem e continua funcionando se faltarem.
+- Android: `versionName "3.1.2"` · `versionCode 301021`.
 
 ---
 

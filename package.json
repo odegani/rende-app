@@ -1,8 +1,8 @@
 {
   "name": "rende-android",
-  "version": "3.1.1",
+  "version": "3.1.2",
   "private": true,
-  "description": "Rende.cozinha v3.1.1 empacotado para Android com Capacitor (e publicado como PWA)",
+  "description": "Rende.cozinha v3.1.2 empacotado para Android com Capacitor (e publicado como PWA)",
   "dependencies": {
     "@capacitor/android": "6.1.2",
     "@capacitor/core": "6.1.2"
