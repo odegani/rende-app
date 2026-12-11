@@ -1,38 +1,26 @@
 {
-  "name": "Rende.cozinha",
-  "short_name": "rende.cozinha",
-  "description": "Despensa, marmitas, lista de mercado, notas fiscais e gás da casa, com a família conectada. Parte do ecossistema Rende.",
+  "name": "rende.cozinha",
+  "short_name": "rende",
+  "description": "Despensa, marmitas, lista de mercado, notas fiscais e gás da casa, com a família conectada.",
   "lang": "pt-BR",
-  "dir": "ltr",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#F4EFE6",
   "theme_color": "#A64B2A",
-  "categories": [
-    "food",
-    "lifestyle",
-    "productivity"
-  ],
   "icons": [
     {
       "src": "icons/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any"
+      "purpose": "any maskable"
     },
     {
       "src": "icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "icons/icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
+      "purpose": "any maskable"
     }
   ]
 }

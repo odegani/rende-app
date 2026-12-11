@@ -1,9 +1,15 @@
 // Rende! — service worker (PWA offline). Mude CACHE_VERSAO a cada release para atualizar quem já instalou.
-const CACHE_VERSAO = 'rende-v3.1.1-b2'; // 3.1.1, publicação 2 (UX/UI R1 a R10 aplicada). Mude a cada publicação: -b3, -b4…
+const CACHE_VERSAO = 'rende-v3.1.2-b1'; // 3.1.2, publicação 1 (Início enxuto, arraste com Desfazer, gás na Casa, ilustrações e fotos). Mude a cada publicação: -b2, -b3…
 const CASCA = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
+// v3.1.2 · Fotos das telas vazias: guardadas se existirem. Se alguma faltar na pasta imagens/, a instalação continua (o app mostra uma ilustração no lugar)
+const FOTOS = ['vazia-despensa.jpg', 'vazia-freezer.jpg', 'vazia-lista.jpg', 'vazia-receitas.jpg', 'novidades.jpg', 'parabens.jpg'].map((f) => './imagens/' + f);
 
 self.addEventListener('install', (evento) => {
-  evento.waitUntil(caches.open(CACHE_VERSAO).then((c) => c.addAll(CASCA)).then(() => self.skipWaiting()));
+  evento.waitUntil(
+    caches.open(CACHE_VERSAO)
+      .then((c) => c.addAll(CASCA).then(() => Promise.all(FOTOS.map((f) => c.add(f).catch(() => null)))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (evento) => {
