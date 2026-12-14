@@ -220,7 +220,7 @@ const CICLO_DIAS_PADRAO = 30;
 const CICLO_DIAS_MIN = 1;
 const CICLO_DIAS_MAX = 90;
 const CICLO_ANTECEDENCIA_DIAS = 5;
-const VERSAO_APP = "3.1.3"; // v3.1.3 · Mercado: preço exigido ao marcar (teclado com vírgula automática e voz), previsão pela média de 90 dias, nota da compra e "Onde mais economizei" na Casa. Antes, v3.1.2 · Esquema da casa: 3 = ideia central · 1 = padrão visual · 2 = UX/UI. Esta versão: Início reorganizado, arraste com Desfazer, grupo "Fogão e gás" na Casa, zonas compactas, ilustrações de pratos e fotos nas telas vazias
+const VERSAO_APP = "3.1.3"; // v3.1.3 publicação 2 (b2) · Mercado: item sem preço pode ir ao carrinho, média vale como preço, orçamento da compra, filtro "sem preço" e preços da nota fiscal. Publicação 1 (b1) · Mercado: preço exigido ao marcar (teclado com vírgula automática e voz), previsão pela média de 90 dias, nota da compra e "Onde mais economizei" na Casa. Antes, v3.1.2 · Esquema da casa: 3 = ideia central · 1 = padrão visual · 2 = UX/UI. Esta versão: Início reorganizado, arraste com Desfazer, grupo "Fogão e gás" na Casa, zonas compactas, ilustrações de pratos e fotos nas telas vazias
 const NOME_APP = "Rende.cozinha";
 const NOME_APP_LOGO = "rende.cozinha";
 const FAMILIA_CODIGO_ENTRADA = "3461";
@@ -3054,6 +3054,8 @@ function normalizeDatabase(raw) {
         raw && raw.centro_custos && typeof raw.centro_custos === "object"
             ? { ...base.centro_custos, ...raw.centro_custos }
             : base.centro_custos;
+    // v3.1.3 b2: orçamento digitado para a compra atual (0 = sem orçamento). Backups antigos não têm o campo
+    db.centro_custos = { ...db.centro_custos, orcamentoCompra: Math.max(0, numeroOu(db.centro_custos.orcamentoCompra, 0)) };
     db.perfis = db.perfis.map(garantirMembros);
     db.perfis = db.perfis.map((p) => ({
         ...p,
@@ -7464,7 +7466,7 @@ function InicioTab({ perfilAtivo, estoque, marmitas, receitas, centroCustos, gas
     if (proximoPasso)
         cartoesBanner.push({ id: "passos", arte: "casa", tom: "barro", tipo: `Próximos passos · ${passosFeitos} de ${passosCasa.length}`, titulo: proximoPasso.titulo, detalhe: `Desbloqueia ${proximoPasso.desbloqueia}.`, acao: { rotulo: proximoPasso.rotulo, onClick: proximoPasso.ir }, dispensar: { rotulo: "Ver todos", onClick: () => abrirBlocoInicio("passos") } });
     if (lerFlagLocal(NOVIDADES_STORAGE) !== VERSAO_APP)
-        cartoesBanner.push({ id: "novidades", foto: "novidades", tom: "taioba", tipo: `Novidades da ${VERSAO_APP}`, titulo: "Preço conferido no mercado e a nota da compra", detalhe: "Ao marcar um item, informe o preço digitando ou falando. Ao fechar, o app mostra quanto você economizou pela média de 90 dias, e a Casa ganhou \"Onde mais economizei\".", dispensar: { rotulo: "Entendi", onClick: () => marcarFlag(NOVIDADES_STORAGE, VERSAO_APP) } });
+        cartoesBanner.push({ id: "novidades", foto: "novidades", tom: "taioba", tipo: `Novidades da ${VERSAO_APP}`, titulo: "Mercado com orçamento e preço médio", detalhe: "Marque à vontade: quem já foi comprado entra com o preço médio. Defina o orçamento da compra, veja quanto sobra e use os preços da nota fiscal para corrigir a compra.", dispensar: { rotulo: "Entendi", onClick: () => marcarFlag(NOVIDADES_STORAGE, VERSAO_APP) } });
     if (itensRepor.length > 0)
         cartoesBanner.push({ id: "acabando", arte: "cesto", tom: "alerta", tipo: "Fique de olho", titulo: `${itensRepor.length} ${itensRepor.length === 1 ? "item acabando" : "itens acabando"}`, detalhe: itensRepor.slice(0, 3).map((i) => i.nome).join(", ") + (itensRepor.length > 3 ? "…" : ""), acao: { rotulo: "Ver o que acabou", onClick: () => onGoToTab("despensa", "repor") } });
     if (vencendoBreve.length > 0)
@@ -9472,7 +9474,7 @@ function EditorPrecoMercado({ item, nomeSimples, media, onConfirmar, onFechar, o
         react_1.default.createElement("div", { className: "flex flex-wrap gap-2" },
             sugestao > 0 && (react_1.default.createElement("button", { type: "button", onClick: () => onConfirmar(sugestao, "mesmo"), className: "btn-secundario" },
                 react_1.default.createElement(lucide_react_1.Check, { className: "w-4 h-4", "aria-hidden": "true" }),
-                `Mesmo preço ${formatCurrency(sugestao)}`)),
+                `${Number(item.precoEstimado) > 0 ? "Mesmo preço" : "Manter a média"} ${formatCurrency(sugestao)}`)),
             react_1.default.createElement("button", { type: "button", onClick: confirmar, disabled: !(valor > 0), className: "btn-principal" }, "P\u00F4r no carrinho"),
             react_1.default.createElement("button", { type: "button", onClick: onFechar, className: "btn-terciario" }, "Cancelar")),
         !(sugestao > 0) && react_1.default.createElement("p", { className: "text-xs text-[#6E6259]" }, "Digite s\u00F3 os n\u00FAmeros: 1290 vira 12,90.")));
@@ -9498,8 +9500,10 @@ function BadgePrecoMercado({ precoAtual, hist }) {
     return (react_1.default.createElement("span", { className: "inline-block px-2 py-0.5 rounded-md text-sm text-[#6E6259]", style: { background: "#EFE8DC" } }, texto));
 }
 function CardItemMercado({ item, nomeSimples, hist, nomeCompleto, resumo, aberto, onAbrir, onCarrinho, onPreco, onQtd, onNome, onExcluir, modo = "planejar", media = null, precoAberto = false, onAbrirPreco = () => { }, onFecharPreco = () => { }, onConfirmarPreco = () => { }, onAviso = () => { }, }) {
-    const precoOk = precoConfirmadoOk(item);
+    // v3.1.3 b2: preço digitado (negrito) · média de 90 dias (marca "média") · sem preço (selo)
+    const precoOk = Number(item.precoEstimado) > 0;
     const sugestaoPreco = Number(item.precoEstimado) > 0 ? Number(item.precoEstimado) : Number(media) || 0;
+    const usaMedia = !precoOk && Number(media) > 0;
     var _d;
     return (react_1.default.createElement("div", { className: `relative px-3 sm:px-4 py-3 ${item.noCarrinho ? "bg-[#F5E6DF]/40" : "bg-[#FAF7F2]"}` },
         react_1.default.createElement(SeloAutor, { membroId: item.criadoPor, posicao: "top-1 left-1", tamanho: "w-5 h-5 text-sm" }),
@@ -9508,17 +9512,19 @@ function CardItemMercado({ item, nomeSimples, hist, nomeCompleto, resumo, aberto
             react_1.default.createElement("button", { type: "button", onClick: onAbrir, "aria-expanded": aberto, className: "min-w-0 flex-1 flex items-baseline gap-2 text-left" },
                 react_1.default.createElement("span", { className: `truncate text-[15px] font-semibold ${item.noCarrinho ? "line-through text-[#6E6259]" : "text-[#241D19]"}` }, nomeSimples),
                 react_1.default.createElement("span", { className: "shrink-0 text-sm text-[#6E6259]" }, formatQty(item.quantidade, item.unidade))),
-            modo === "nomercado" ? (react_1.default.createElement("button", { type: "button", onClick: precoAberto ? onFecharPreco : onAbrirPreco, "aria-expanded": precoAberto, "aria-label": precoOk ? `Preço de ${nomeSimples}: ${formatCurrency(item.precoEstimado)}. Toque para mudar` : `Informar o preço de ${nomeSimples}`, className: `shrink-0 min-h-[36px] px-2.5 rounded-lg border text-sm text-right ${precoOk ? "bg-[#F7F2EA] border-[#DDD2C2] font-bold text-[#241D19]" : "bg-[#FAF7F2] border-dashed border-[#C8B9A6] font-semibold text-[#A89A8A]"}` }, precoOk ? formatCurrency(item.precoEstimado) : sugestaoPreco > 0 ? `${formatCurrency(sugestaoPreco)}?` : "R$ ?")) : (react_1.default.createElement(CampoPreco, { compacto: true, valor: Number(item.precoEstimado) || 0, sugestao: Number(media) || 0, onChange: (v) => onPreco(v), rotulo: `Preço planejado de ${nomeSimples}`, className: "shrink-0 bg-[#F7F2EA]" }))),
+            modo === "nomercado" ? (react_1.default.createElement("button", { type: "button", onClick: precoAberto ? onFecharPreco : onAbrirPreco, "aria-expanded": precoAberto, "aria-label": precoOk ? `Preço de ${nomeSimples}: ${formatCurrency(item.precoEstimado)}. Toque para mudar` : usaMedia ? `Preço médio de ${nomeSimples}: ${formatCurrency(media)}. Toque para manter ou digitar` : `${nomeSimples} sem preço. Toque para informar`, className: `shrink-0 min-h-[36px] px-2.5 rounded-lg border text-sm text-right leading-tight ${precoOk ? "bg-[#F7F2EA] border-[#DDD2C2] font-bold text-[#241D19]" : usaMedia ? "bg-[#FAF7F2] border-dashed border-[#C8B9A6] font-semibold text-[#6E6259]" : "bg-[#FBECEB] border-dashed border-[#EBB9B2] font-semibold text-[#B5382A]"}` }, precoOk ? formatCurrency(item.precoEstimado) : usaMedia ? react_1.default.createElement("span", { className: "flex flex-col items-end" },
+                formatCurrency(media),
+                react_1.default.createElement("span", { className: "text-[11px] font-bold uppercase tracking-wide text-[#C97A2B]" }, "m\u00E9dia")) : "sem pre\u00E7o")) : (react_1.default.createElement(CampoPreco, { compacto: true, valor: Number(item.precoEstimado) || 0, sugestao: Number(media) || 0, onChange: (v) => onPreco(v), rotulo: `Preço planejado de ${nomeSimples}`, className: "shrink-0 bg-[#F7F2EA]" }))),
         react_1.default.createElement("div", { className: "mt-1.5 pl-10 flex flex-wrap items-center gap-x-3 gap-y-1" },
             react_1.default.createElement(BadgePrecoMercado, { precoAtual: item.precoEstimado, hist: hist }),
             modo === "planejar" && Number(media) > 0 && (react_1.default.createElement("span", { className: "text-xs text-[#6E6259]" },
                 "M\u00E9dia 90d: ",
                 react_1.default.createElement("strong", { className: "text-[#241D19]" }, formatCurrency(media)),
                 !(Number(item.precoEstimado) > 0) ? " · usada na previsão" : "")),
-            modo === "nomercado" && !precoOk && !item.noCarrinho && (react_1.default.createElement("span", { className: "text-xs text-[#6E6259]" }, sugestaoPreco > 0 ? "Confira o preço na prateleira" : "Sem preço ainda")),
-            ehItemPorPeso(item.unidade) && Number(item.precoEstimado) > 0 && (modo === "planejar" || precoOk) && (react_1.default.createElement("span", { className: "text-xs text-[#6E6259]" },
+            modo === "planejar" && !precoOk && !usaMedia && (react_1.default.createElement("span", { className: "px-1.5 py-0.5 rounded-md text-xs font-bold bg-[#FBECEB] text-[#B5382A]" }, "sem pre\u00E7o")),
+            ehItemPorPeso(item.unidade) && sugestaoPreco > 0 && (react_1.default.createElement("span", { className: "text-xs text-[#6E6259]" },
                 `${rotuloPrecoUnidade(item.unidade)} · total `,
-                react_1.default.createElement("strong", { className: "text-[#241D19]" }, formatCurrency(valorItemLista(item)))))),
+                react_1.default.createElement("strong", { className: "text-[#241D19]" }, formatCurrency(valorItemLista(item, sugestaoPreco)))))),
         precoAberto && (react_1.default.createElement(EditorPrecoMercado, { item: item, nomeSimples: nomeSimples, media: media, onConfirmar: onConfirmarPreco, onFechar: onFecharPreco, onAviso: onAviso })),
         aberto && (react_1.default.createElement("div", { className: "mt-3 pl-10 pt-3 border-t border-dashed border-[#DDD2C2] space-y-3" },
             react_1.default.createElement("label", { className: "block" },
@@ -9559,7 +9565,7 @@ function CardItemMercado({ item, nomeSimples, hist, nomeCompleto, resumo, aberto
                     react_1.default.createElement(lucide_react_1.Trash2, { className: "w-3.5 h-3.5" }),
                     " Excluir da lista"))))));
 }
-function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque, setCompras, setCentroCustos, notify, compras = [], podeCompras = true, podeNotas = true, onCicloCompras = () => { }, }) {
+function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque, setCompras, setCentroCustos, notify, compras = [], centroCustos = {}, podeCompras = true, podeNotas = true, onCicloCompras = () => { }, }) {
     var _d;
     const [ordenacao, setOrdenacao] = (0, react_1.useState)("corredor");
     const [recolhidas, setRecolhidas] = (0, react_1.useState)({});
@@ -9588,6 +9594,8 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
     // v3.1.3 (R12): item com o editor de preço aberto e resumo antes de fechar a compra
     const [precoAbertoId, setPrecoAbertoId] = (0, react_1.useState)(null);
     const [resumoAberto, setResumoAberto] = (0, react_1.useState)(false);
+    // v3.1.3 b2 (R13 · 4B): mostrar só os itens sem preço
+    const [filtroSemPreco, setFiltroSemPreco] = (0, react_1.useState)(false);
     const [cameraActive, setCameraActive] = (0, react_1.useState)(false);
     const [comparadorAberto, setComparadorAberto] = (0, react_1.useState)(false);
     const videoRef = (0, react_1.useRef)(null);
@@ -9781,15 +9789,17 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
     const concluirCompraCarrinho = () => {
         if (!podeCompras)
             return notify(msgSemPermissao("compras"));
-        const marcados = listaCompras.filter((i) => i.noCarrinho);
+        // v3.1.3 b2 (R13 · 2A): a média de 90 dias vale como preço; só bloqueia quem não tem preço nenhum
+        const marcados = listaCompras.filter((i) => i.noCarrinho).map((i) => ({ ...i, precoEstimado: precoPrevisto(i) }));
         if (marcados.length === 0) {
             notify("Marque os itens que já estão no carrinho para fechar a compra.");
             return;
         }
-        const semPreco = marcados.filter((i) => !precoConfirmadoOk(i));
+        const semPreco = marcados.filter((i) => !(Number(i.precoEstimado) > 0));
         if (semPreco.length > 0) {
             setResumoAberto(false);
             setPrecoAbertoId(semPreco[0].id);
+            setFiltroSemPreco(true);
             notify(`${semPreco.length === 1 ? "1 item do carrinho está" : `${semPreco.length} itens do carrinho estão`} sem preço. Informe para fechar a compra.`);
             return;
         }
@@ -9851,6 +9861,7 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
         setCentroCustos((prev) => ({
             ...prev,
             gastoAcumuladoMes: Number((prev.gastoAcumuladoMes + totalGasto).toFixed(2)),
+            orcamentoCompra: 0, // v3.1.3 b2: o orçamento vale para uma compra; a próxima começa sem
         }));
         setListaCompras((prev) => prev.filter((i) => !i.noCarrinho));
         notify(`Compra fechada (${formatCurrency(totalGasto)})! Tudo foi para a despensa e para os gastos do mês.`);
@@ -9888,7 +9899,7 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
         return [...vistos.values()].sort((a, b) => a.localeCompare(b, "pt-BR"));
     })();
     const atualizarItemLista = (id, campos) => setListaCompras((prev) => prev.map((it) => (it.id === id ? { ...it, ...campos } : it)));
-    const subtotalCarrinho = itensNoCarrinho.reduce((acc, i) => acc + (precoConfirmadoOk(i) ? valorItemLista(i) : 0), 0);
+    const orcamentoCompra = Math.max(0, Number(centroCustos && centroCustos.orcamentoCompra) || 0);
     // v3.1.3 (R12): média de 90 dias de cada item da lista (vira estimativa quando o item não tem preço)
     const mediasLista = (0, react_1.useMemo)(() => {
         const m = {};
@@ -9901,15 +9912,30 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
     const precoPrevisto = (i) => (Number(i.precoEstimado) > 0 ? Number(i.precoEstimado) : mediasLista[i.id] || 0);
     const totalEstimadoLista = listaCompras.reduce((acc, i) => acc + valorItemLista(i, precoPrevisto(i)), 0);
     const itensSemHistorico = listaCompras.filter((i) => !(precoPrevisto(i) > 0)).length;
+    // v3.1.3 b2 (R13): no carrinho conta o preço digitado ou, sem ele, a média
+    const subtotalCarrinho = itensNoCarrinho.reduce((acc, i) => acc + valorItemLista(i, precoPrevisto(i)), 0);
+    const semPrecoCarrinho = itensNoCarrinho.filter((i) => !(precoPrevisto(i) > 0));
+    const semPrecoLista = listaCompras.filter((i) => !(precoPrevisto(i) > 0));
+    const pctOrcamento = orcamentoCompra > 0 ? Math.round((subtotalCarrinho / orcamentoCompra) * 100) : 0;
+    const definirOrcamento = (v) => {
+        if (!podeCompras)
+            return notify(msgSemPermissao("compras"));
+        setCentroCustos((prev) => ({ ...prev, orcamentoCompra: Math.max(0, Math.round((Number(v) || 0) * 100) / 100) }));
+    };
+    (0, react_1.useEffect)(() => {
+        if (filtroSemPreco && semPrecoLista.length === 0)
+            setFiltroSemPreco(false);
+    }, [filtroSemPreco, semPrecoLista.length]);
     const textoSemHistorico = itensSemHistorico > 0 ? ` · ${itensSemHistorico} ${itensSemHistorico === 1 ? "item" : "itens"} sem histórico` : "";
     const abrirResumoCompra = () => {
         if (!podeCompras)
             return notify(msgSemPermissao("compras"));
         if (itensNoCarrinho.length === 0)
             return notify("Marque os itens que já estão no carrinho para fechar a compra.");
-        const semPreco = itensNoCarrinho.filter((i) => !precoConfirmadoOk(i));
+        const semPreco = semPrecoCarrinho;
         if (semPreco.length > 0) {
             setModoMercado("nomercado");
+            setFiltroSemPreco(true);
             setPrecoAbertoId(semPreco[0].id);
             return notify(`${semPreco.length === 1 ? "1 item do carrinho está" : `${semPreco.length} itens do carrinho estão`} sem preço. Informe para fechar a compra.`);
         }
@@ -9932,7 +9958,7 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
         const extras = [...new Set(listaCompras.map((i) => i.categoria))].filter((c) => c && !CATEGORIAS_SETOR.includes(c));
         const lista = [...CATEGORIAS_SETOR, ...extras]
             .map((cat) => {
-            const items = listaCompras.filter((i) => i.categoria === cat);
+            const items = listaCompras.filter((i) => i.categoria === cat && (!filtroSemPreco || !(precoPrevisto(i) > 0)));
             return {
                 cat,
                 items,
@@ -9962,7 +9988,7 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
         for (const s of lista)
             s.items = [...s.items].sort((a, b) => (a.noCarrinho ? 1 : 0) - (b.noCarrinho ? 1 : 0));
         return lista.map((s) => ({ ...s, todosMarcados: s.marcados === s.items.length }));
-    }, [listaCompras, ordenacao, mediasLista]);
+    }, [listaCompras, ordenacao, mediasLista, filtroSemPreco]);
     // v3.1.1 (R5): no mercado, corredor completo se recolhe sozinho (dá para abrir de novo)
     const secaoRecolhida = (cat, todosMarcados) => (recolhidas[cat] !== undefined ? !!recolhidas[cat] : modoMercado === "nomercado" && todosMarcados);
     const alternarSecao = (cat) => setRecolhidas((p) => {
@@ -9971,12 +9997,7 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
         return { ...p, [cat]: !atual };
     });
     const marcarNoCarrinho = (item) => {
-        // v3.1.3 (R12): só entra no carrinho com preço confirmado; sem ele, abre o editor de preço
-        if (!item.noCarrinho && !precoConfirmadoOk(item)) {
-            setPrecoAbertoId(item.id);
-            vibrarToque(6);
-            return;
-        }
+        // v3.1.3 b2 (R13 · 1A): o círculo sempre marca. Sem preço digitado, vale a média; sem média, fica com o selo "sem preço"
         if (precoAbertoId === item.id)
             setPrecoAbertoId(null);
         atualizarItemLista(item.id, { noCarrinho: !item.noCarrinho });
@@ -9992,11 +10013,10 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
     const marcarSecao = (cat, marcar) => {
         if (!marcar)
             return setListaCompras((prev) => prev.map((i) => (i.categoria === cat ? { ...i, noCarrinho: false } : i)));
-        const daSecao = listaCompras.filter((i) => i.categoria === cat && !i.noCarrinho);
-        const fora = daSecao.filter((i) => !precoConfirmadoOk(i)).length;
-        setListaCompras((prev) => prev.map((i) => (i.categoria === cat && precoConfirmadoOk(i) ? { ...i, noCarrinho: true } : i)));
-        if (fora > 0)
-            notify(`${fora === 1 ? "1 item ficou" : `${fora} itens ficaram`} de fora porque ainda não tem preço. Toque no círculo para informar.`);
+        const semPrecoSecao = listaCompras.filter((i) => i.categoria === cat && !i.noCarrinho && !(precoPrevisto(i) > 0)).length;
+        setListaCompras((prev) => prev.map((i) => (i.categoria === cat ? { ...i, noCarrinho: true } : i)));
+        if (semPrecoSecao > 0)
+            notify(`${semPrecoSecao === 1 ? "1 item entrou" : `${semPrecoSecao} itens entraram`} sem preço. Informe antes de fechar a compra.`);
     };
     const compraNotaSel = compras.find((c) => c.id === compraNotaId) || compras.find((c) => c.id === notaPendenteId) || compras[0] || null;
     const compraDoBanner = notaPendenteId ? compras.find((c) => c.id === notaPendenteId) : null;
@@ -10038,11 +10058,21 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
             react_1.default.createElement("span", { className: "w-12 h-12 rounded-2xl bg-[#F5E6DF] flex items-center justify-center shrink-0", "aria-hidden": "true" },
                 react_1.default.createElement(lucide_react_1.ShoppingCart, { className: "w-6 h-6 text-[#A64B2A]" })),
             react_1.default.createElement("div", { className: "min-w-0 flex-1" },
-                react_1.default.createElement("p", { className: "text-sm font-semibold text-[#6E6259]" }, modoMercado === "planejar" ? "Previsão pela média" : "Já no carrinho"),
-                react_1.default.createElement("p", { className: "numero-destaque text-[#A64B2A]" }, formatCurrency(modoMercado === "planejar" ? totalEstimadoLista : subtotalCarrinho)),
+                react_1.default.createElement("p", { className: "text-sm font-semibold text-[#6E6259]" }, modoMercado === "planejar" ? "Previsão pela média" : "No carrinho"),
+                react_1.default.createElement("p", { className: `numero-destaque ${modoMercado === "nomercado" && orcamentoCompra > 0 && subtotalCarrinho > orcamentoCompra ? "text-[#B5382A]" : "text-[#A64B2A]"}` }, formatCurrency(modoMercado === "planejar" ? totalEstimadoLista : subtotalCarrinho)),
                 react_1.default.createElement("p", { className: "text-sm text-[#6E6259] mt-0.5" }, modoMercado === "planejar"
                     ? `${listaCompras.length} ${listaCompras.length === 1 ? "item" : "itens"} na lista${textoSemHistorico}`
-                    : `${itensNoCarrinho.length} de ${listaCompras.length} ${listaCompras.length === 1 ? "item" : "itens"} · previsão pela média ${formatCurrency(totalEstimadoLista)}${textoSemHistorico}`)),
+                    : orcamentoCompra > 0
+                        ? `de ${formatCurrency(orcamentoCompra)} de orçamento · ${subtotalCarrinho <= orcamentoCompra ? `sobram ${formatCurrency(orcamentoCompra - subtotalCarrinho)}` : `passou ${formatCurrency(subtotalCarrinho - orcamentoCompra)}`}`
+                        : `${itensNoCarrinho.length} de ${listaCompras.length} ${listaCompras.length === 1 ? "item" : "itens"} · previsão ${formatCurrency(totalEstimadoLista)}`),
+                orcamentoCompra > 0 && (react_1.default.createElement("div", { className: "mt-2 h-2 rounded-full bg-[#EFE8DC] overflow-hidden", role: "progressbar", "aria-label": "Orçamento usado", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.min(100, modoMercado === "planejar" ? Math.round((totalEstimadoLista / orcamentoCompra) * 100) : pctOrcamento) },
+                    react_1.default.createElement("div", { className: `h-full rounded-full ${(modoMercado === "planejar" ? totalEstimadoLista : subtotalCarrinho) > orcamentoCompra ? "bg-[#B5382A]" : pctOrcamento > 85 ? "bg-[#C97A2B]" : "bg-[#465942]"}`, style: { width: `${Math.min(100, modoMercado === "planejar" ? Math.round((totalEstimadoLista / orcamentoCompra) * 100) : pctOrcamento)}%` } }))),
+                react_1.default.createElement("div", { className: "mt-2 flex flex-wrap items-center gap-2" },
+                    modoMercado === "planejar" && (react_1.default.createElement("div", { className: "flex items-center gap-2" },
+                        react_1.default.createElement("span", { className: "text-sm font-semibold text-[#6E6259]" }, "Or\u00E7amento"),
+                        react_1.default.createElement(CampoPreco, { compacto: true, valor: orcamentoCompra, onChange: definirOrcamento, rotulo: "Orçamento desta compra", className: "bg-[#F7F2EA]" }))),
+                    modoMercado === "planejar" && orcamentoCompra > 0 && totalEstimadoLista > orcamentoCompra && (react_1.default.createElement("span", { className: "text-sm font-semibold text-[#B5382A]" }, `Passa ${formatCurrency(totalEstimadoLista - orcamentoCompra)}`)),
+                    semPrecoLista.length > 0 && (react_1.default.createElement("button", { type: "button", onClick: () => setFiltroSemPreco(!filtroSemPreco), "aria-pressed": filtroSemPreco, className: `min-h-[36px] px-3 rounded-full text-sm font-bold border ${filtroSemPreco ? "bg-[#B5382A] border-[#B5382A] text-white" : "bg-[#FBECEB] border-[#EBB9B2] text-[#B5382A]"}` }, `${semPrecoLista.length} sem preço${filtroSemPreco ? " · ver todos" : ""}`)))),
             react_1.default.createElement(HelpTip, { text: AJUDA.mercado })),
         compraDoBanner && (react_1.default.createElement("div", { className: "p-3.5 rounded-xl bg-[#F5E6DF] border border-[#E6C5B6] flex flex-col sm:flex-row sm:items-center justify-between gap-3" },
                 react_1.default.createElement("p", { className: "text-sm text-[#241D19]" },
@@ -10065,7 +10095,7 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
                         c.data,
                         " \u00B7 ",
                         formatCurrency(c.total)))))),
-                react_1.default.createElement(AnexoNota, { key: compraNotaSel.id, compra: compraNotaSel, compras: compras, setCompras: setCompras, podeNotas: podeNotas, notify: notify })))),
+                react_1.default.createElement(AnexoNota, { key: compraNotaSel.id, compra: compraNotaSel, compras: compras, setCompras: setCompras, podeNotas: podeNotas, notify: notify, setCentroCustos: setCentroCustos })))),
         react_1.default.createElement("div", { className: "bg-[#FAF7F2] rounded-2xl p-3 sm:p-4 border border-[#DDD2C2] shadow-xs space-y-3" },
             react_1.default.createElement("form", { onSubmit: handleAddManual, className: "space-y-2" },
                 react_1.default.createElement("div", { className: "flex gap-2" },
@@ -10111,6 +10141,11 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
             react_1.default.createElement("p", { className: "text-base font-semibold text-[#241D19]" }, "Lista vazia por enquanto."),
             react_1.default.createElement("p", { className: "text-sm text-[#6E6259]" }, "Escreva acima ou toque no leitor para adicionar. O que acabar na despensa aparece aqui para escolher."),
             candidatosPuxar.length > 0 && react_1.default.createElement("button", { type: "button", onClick: abrirPuxar, className: "btn-secundario mt-1" }, "Escolher o que está acabando"))),
+        filtroSemPreco && (react_1.default.createElement("div", { className: "flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#FBECEB] border border-[#EBB9B2]", role: "status" },
+            react_1.default.createElement("p", { className: "text-sm text-[#241D19]" },
+                react_1.default.createElement("strong", null, "S\u00F3 os itens sem pre\u00E7o."),
+                " Toque no pre\u00E7o para informar."),
+            react_1.default.createElement("button", { type: "button", onClick: () => setFiltroSemPreco(false), className: "btn-terciario shrink-0" }, "Ver todos"))),
         react_1.default.createElement("div", { className: "space-y-4" }, secoes.map(({ cat, items, total, marcados, todosMarcados }) => {
             const recolhida = secaoRecolhida(cat, todosMarcados);
             return (react_1.default.createElement("div", { key: cat, className: "bg-[#FAF7F2] rounded-2xl border border-[#DDD2C2] overflow-hidden shadow-xs" },
@@ -10204,8 +10239,8 @@ function MercadoScannerTab({ listaCompras, setListaCompras, estoque, setEstoque,
                         formatCurrency((Number(scanQty) || 1) * (Number(scanPrice) || 0)),
                         ")"))))),
         react_1.default.createElement(ComparadorEmbalagens, { open: comparadorAberto, onClose: () => setComparadorAberto(false), precoInicial: scanPrice }),
-        react_1.default.createElement(ResumoCompraModal, { open: resumoAberto, onClose: () => setResumoAberto(false), onConfirmar: concluirCompraCarrinho, itens: itensNoCarrinho, compras: compras }),
-        react_1.default.createElement(BarraAcaoFixa, { rotulo: "Ação principal do Mercado", dica: itensNoCarrinho.length === 0 ? "Marque itens para fechar a compra" : "" },
+        react_1.default.createElement(ResumoCompraModal, { open: resumoAberto, onClose: () => setResumoAberto(false), onConfirmar: concluirCompraCarrinho, itens: itensNoCarrinho.map((i) => ({ ...i, precoEstimado: precoPrevisto(i) })), compras: compras }),
+        react_1.default.createElement(BarraAcaoFixa, { rotulo: "Ação principal do Mercado", dica: itensNoCarrinho.length === 0 ? "Marque itens para fechar a compra" : semPrecoCarrinho.length > 0 ? `${semPrecoCarrinho.length} ${semPrecoCarrinho.length === 1 ? "item do carrinho está" : "itens do carrinho estão"} sem preço` : "" },
             react_1.default.createElement("button", { type: "button", onClick: abrirResumoCompra, disabled: itensNoCarrinho.length === 0, className: "btn-principal" },
                 react_1.default.createElement(lucide_react_1.CheckCircle2, { className: "w-5 h-5", "aria-hidden": "true" }),
                 "Fechar compra \u00B7 ",
@@ -10280,9 +10315,56 @@ function conferirNotaComCompra(nota, compra) {
         if (!usados.has(i))
             linhas.push({ tipo: "alerta", texto: `Está no registro e não aparece na nota: ${c.nome}` });
     });
-    return { linhas, conferidos, divergencias: linhas.filter((l) => l.tipo === "alerta").length };
+    // v3.1.3 b2 (R13 · 5A): preços reais da nota para corrigir a compra (o estoque não muda)
+    const ajustes = [];
+    (nota.itens || []).forEach((it) => {
+        const k = chave(it.nome);
+        const idx = registro.findIndex((c) => {
+            const kc = chave(c.nome);
+            return kc === k || (k.length >= 4 && kc.length >= 4 && (kc.includes(k) || k.includes(kc)));
+        });
+        if (idx < 0 || ajustes.some((a) => a.idx === idx))
+            return;
+        const c = registro[idx];
+        const q = Number(it.quantidade) || 0;
+        const unit = Number(it.precoUnit) > 0 ? Number(it.precoUnit) : q > 0 && Number(it.precoTotal) > 0 ? Number(it.precoTotal) / q : 0;
+        if (!(unit > 0))
+            return;
+        const unitR = Math.round(unit * 100) / 100;
+        if (Math.abs(unitR - (Number(c.precoUnit) || 0)) >= 0.01)
+            ajustes.push({ idx, nome: c.nome, de: Number(c.precoUnit) || 0, para: unitR });
+    });
+    return { linhas, conferidos, divergencias: linhas.filter((l) => l.tipo === "alerta").length, ajustes, totalNota };
 }
-function AnexoNota({ compra, compras = [], setCompras, podeNotas = true, notify }) {
+// Aplica os preços da nota na compra: troca preço unitário e total de cada item; quantidades e estoque ficam como estão
+function aplicarPrecosDaNota(compra, conferencia) {
+    const itens = (compra.itens || []).map((c, i) => {
+        const a = (conferencia.ajustes || []).find((x) => x.idx === i);
+        if (!a)
+            return c;
+        const fator = fatorPrecoUnidade(c.unidade);
+        return { ...c, precoUnit: a.para, precoTotal: Math.round((Number(c.quantidade) || 0) * fator * a.para * 100) / 100, precoDaNota: true };
+    });
+    const somaItens = Math.round(itens.reduce((s, c) => s + (Number(c.precoTotal) || 0), 0) * 100) / 100;
+    const total = Number(conferencia.totalNota) > 0 ? Math.round(Number(conferencia.totalNota) * 100) / 100 : somaItens;
+    return { ...compra, itens, total, precosDaNota: true };
+}
+function AnexoNota({ compra, compras = [], setCompras, podeNotas = true, notify, setCentroCustos = null }) {
+    const usarPrecosDaNota = (conf) => {
+        if (!podeNotas)
+            return notify(msgSemPermissao("notas"));
+        const antes = compra;
+        const nova = aplicarPrecosDaNota(compra, conf);
+        const diferenca = Math.round(((Number(nova.total) || 0) - (Number(antes.total) || 0)) * 100) / 100;
+        setCompras((prev) => prev.map((c) => (c.id === compra.id ? nova : c)));
+        if (setCentroCustos && Math.abs(diferenca) >= 0.01 && compraDoMesAtual(antes))
+            setCentroCustos((prev) => ({ ...prev, gastoAcumuladoMes: Math.max(0, Number(((Number(prev.gastoAcumuladoMes) || 0) + diferenca).toFixed(2))) }));
+        notify(`Preços da nota aplicados em ${(conf.ajustes || []).length} ${(conf.ajustes || []).length === 1 ? "item" : "itens"}. O estoque não mudou.`, { rotulo: "Desfazer", onClick: () => {
+                setCompras((prev) => prev.map((c) => (c.id === antes.id ? antes : c)));
+                if (setCentroCustos && Math.abs(diferenca) >= 0.01 && compraDoMesAtual(antes))
+                    setCentroCustos((prev) => ({ ...prev, gastoAcumuladoMes: Math.max(0, Number(((Number(prev.gastoAcumuladoMes) || 0) - diferenca).toFixed(2))) }));
+            } });
+    };
     const [pendente, setPendente] = (0, react_1.useState)(null);
     const [mostrarTexto, setMostrarTexto] = (0, react_1.useState)(false);
     const [textoRascunho, setTextoRascunho] = (0, react_1.useState)("");
@@ -10427,7 +10509,24 @@ function AnexoNota({ compra, compras = [], setCompras, podeNotas = true, notify 
                 .filter((l) => l.tipo === "alerta")
                 .map((l, i) => (react_1.default.createElement("li", { key: i, className: "text-sm text-[#8A5A1F]" },
                 "\u2022 ",
-                l.texto)))))))));
+                l.texto))))),
+            podeNotas && ((conferencia.ajustes || []).length > 0 || (Number(conferencia.totalNota) > 0 && Math.abs(Number(conferencia.totalNota) - (Number(compra.total) || 0)) >= 0.05)) && (react_1.default.createElement("div", { className: "pt-2 border-t border-dashed border-[#C8B9A6] space-y-2" },
+                (conferencia.ajustes || []).length > 0 && (react_1.default.createElement("ul", { className: "text-sm text-[#241D19] space-y-0.5" }, conferencia.ajustes.slice(0, 6).map((a) => (react_1.default.createElement("li", { key: a.idx },
+                    a.nome,
+                    ": ",
+                    react_1.default.createElement("span", { className: "text-[#6E6259] line-through" }, formatCurrency(a.de)),
+                    " \u2192 ",
+                    react_1.default.createElement("strong", null, formatCurrency(a.para))))))),
+                react_1.default.createElement("button", { type: "button", onClick: () => usarPrecosDaNota(conferencia), className: "btn-principal w-full sm:w-auto" },
+                    react_1.default.createElement(lucide_react_1.CheckCircle2, { className: "w-4 h-4", "aria-hidden": "true" }),
+                    "Usar os pre\u00E7os da nota"),
+                react_1.default.createElement("p", { className: "text-xs text-[#6E6259]" }, "Corrige os pre\u00E7os desta compra, a nota da compra e o relat\u00F3rio de economia. O estoque n\u00E3o muda.")))))));
+}
+// A compra é deste mês? (só então o gasto do mês é corrigido)
+function compraDoMesAtual(compra) {
+    const d = parseDataQualquer(compra && compra.data);
+    const h = new Date();
+    return !!d && d.getMonth() === h.getMonth() && d.getFullYear() === h.getFullYear();
 }
 function NotasFiscaisTab({ compras, setCompras, setEstoque, setCentroCustos, notify, podeNotas = true, onCicloCompras = () => { }, }) {
     var _d;
@@ -10628,7 +10727,7 @@ function NotasFiscaisTab({ compras, setCompras, setEstoque, setCentroCustos, not
                                 ? "Fechar anexos"
                                 : `Anexar nota fiscal${(nf.anexos || []).length ? ` (${nf.anexos.length} anexado${nf.anexos.length > 1 ? "s" : ""})` : ""}`),
                         anexoAbertoId === nf.id && (react_1.default.createElement("div", { className: "mt-3" },
-                            react_1.default.createElement(AnexoNota, { key: nf.id, compra: nf, compras: compras, setCompras: setCompras, podeNotas: podeNotas, notify: notify }))))));
+                            react_1.default.createElement(AnexoNota, { key: nf.id, compra: nf, compras: compras, setCompras: setCompras, podeNotas: podeNotas, notify: notify, setCentroCustos: setCentroCustos }))))));
             }))));
 }
 function SeletorNivel({ valor, onChange, bloqueado = false, nota = "" }) {
@@ -13028,7 +13127,7 @@ function App() {
                     }, paresDistintos: db.paresDistintos || [], onUnificarDuplicata: handleUnificarDuplicata, onMarcarDiferentes: handleMarcarDiferentes, cicloCompras: db.cicloCompras, onMudarFrequencia: handleMudarFrequencia, onEsvaziarComDesfazer: handleEsvaziarComDesfazer })),
                 activeTab === "despensa" && (react_1.default.createElement(DespensaVozTab, { estoque: db.estoque, setEstoque: setEstoque, compras: db.compras, cicloCompras: db.cicloCompras, onEsvaziarComDesfazer: handleEsvaziarComDesfazer, initialFilter: despensaFilter, initialAmbiente: despensaAmbiente, podeDespensa: permsAtivas.despensa, onAddToMarket: handleAddToMarket, notify: notify, paresDistintos: db.paresDistintos || [], onUnificarDuplicata: handleUnificarDuplicata, onMarcarDiferentes: handleMarcarDiferentes })),
                 activeTab === "cozinha" && (react_1.default.createElement(CozinhaMarmitasTab, { estoque: db.estoque, setEstoque: setEstoque, marmitas: db.marmitas, setMarmitas: setMarmitas, receitas: db.receitas, setReceitas: setReceitas, focusItem: cookFocusItem, focusRecipeId: cookFocusRecipeId, onFocusConsumed: () => setCookFocusRecipeId(null), podeCozinhar: permsAtivas.cozinha, pessoas: pessoasDaCasa(perfilAtivo), onAdicionarFaltantes: handleAddManyToMarket, favoritas: db.receitasFavoritas || [], setFavoritas: setReceitasFavoritas, restricoes: perfilAtivo.restricoesAlimentares || [], foco: resumoFocoDoMes(perfilAtivo), objetivos: validarObjetivos(perfilAtivo.objetivosMes), notify: notify, abaInicial: cozinhaAba, onTrocarAba: setCozinhaAba })),
-                activeTab === "mercado" && (react_1.default.createElement(MercadoScannerTab, { listaCompras: db.listaCompras, setListaCompras: setListaCompras, estoque: db.estoque, setEstoque: setEstoque, setCompras: setCompras, setCentroCustos: setCentroCustos, notify: notify, compras: db.compras, podeCompras: permsAtivas.compras, onCicloCompras: aplicarCicloCompras, podeNotas: permsAtivas.notas })),
+                activeTab === "mercado" && (react_1.default.createElement(MercadoScannerTab, { listaCompras: db.listaCompras, setListaCompras: setListaCompras, estoque: db.estoque, setEstoque: setEstoque, setCompras: setCompras, setCentroCustos: setCentroCustos, notify: notify, compras: db.compras, centroCustos: db.centro_custos, podeCompras: permsAtivas.compras, onCicloCompras: aplicarCicloCompras, podeNotas: permsAtivas.notas })),
                 activeTab === "perfis" && (react_1.default.createElement(PerfisDadosTab, { temaPref: temaPref, onTemaPref: escolherTema, grupoInicial: casaGrupo, cicloCompras: db.cicloCompras, onMudarFrequencia: handleMudarFrequencia, podeGastos: permsAtivas.notas !== false, onResetarConta: handleResetarConta, familia: familiaLocal, statusSync: statusSync, onConectarFamilia: handleConectarFamilia, onSincronizarFamilia: () => (familiaLocal ? enviarFamilia() : notify("Conecte a família primeiro.")), onConvidarMembro: handleConvidarMembro, onSairFamilia: handleSairFamilia, perfis: db.perfis, setPerfis: setPerfis, perfilAtivoId: db.perfilAtivoId, onCicloCompras: aplicarCicloCompras, onExportDatabaseJson: handleExportDatabaseJson, onImportDatabaseJson: handleImportDatabaseJson, onResetBaseV2: handleResetBaseV2, notify: notify, usuarioAtivo: usuarioAtivo, permissoes: permsAtivas, compras: db.compras, estoque: db.estoque, setCompras: setCompras, gasBotijao: gasDaCasa(perfilAtivo) ? db.gasBotijao : null, setGasBotijao: setGasBotijao, gasTipo: gasDaCasa(perfilAtivo) || "botijao", podeGastosGas: permsAtivas.notas, setEstoque: setEstoque, setCentroCustos: setCentroCustos, lembretes: db.lembretes, onLembretes: (lista) => permsAtivas.lembretes
                         ? setDb((p) => ({ ...p, lembretes: lista }))
                         : notify(msgSemPermissao("lembretes")) }))))));
