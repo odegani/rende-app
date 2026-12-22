@@ -1,4 +1,4 @@
-# rende.cozinha · v3.1.4 (publicação 1)
+# rende.cozinha · v3.1.4 (publicação 2)
 
 App da casa: despensa, cozinha e freezer, lista de mercado, notas fiscais e gás, com a família conectada. Tudo roda num arquivo só (`index.html`).
 
@@ -7,7 +7,7 @@ App da casa: despensa, cozinha e freezer, lista de mercado, notas fiscais e gás
 | Arquivo | Para que serve |
 |---|---|
 | `index.html` | O app inteiro |
-| `sw.js` | Deixa o app funcionar sem internet e avisa o celular que saiu versão nova (`rende-v3.1.4-b1`) |
+| `sw.js` | Deixa o app funcionar sem internet e avisa o celular que saiu versão nova (`rende-v3.1.4-b2`) |
 | `manifest.webmanifest` | Nome, cores e ícone quando o app é instalado na tela inicial |
 | `icons/icon-192.png` e `icons/icon-512.png` | Ícones do app instalado |
 | `imagens/` | Fotos das telas vazias, das Novidades e do parabéns. Vem só com o `LEIA-ME.md`: baixe as 6 fotos pelos links e salve aqui com os nomes indicados |
@@ -47,7 +47,7 @@ O app Android leva uma cópia do `index.html` dentro do APK. **Se você não ger
 3. Rode `npx cap copy android` (copia os arquivos web para dentro do projeto Android).
 4. Em `android/app/build.gradle`, ajuste:
    - `versionName "3.1.4"`
-   - `versionCode 301041`: precisa ser maior que o da publicação anterior. Regra em `docs/`, seção 2.2.
+   - `versionCode 301042`: precisa ser maior que o da publicação anterior. Regra em `docs/`, seção 2.2.
 5. Gere o APK ou o AAB pelo Android Studio.
 
 ## Versão

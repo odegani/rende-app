@@ -5,6 +5,13 @@ Publicações da mesma versão: b1, b2… (no `sw.js` e no `versionCode` do Andr
 
 ---
 
+## 3.1.4 · publicação 2 (b2)
+
+### Correção
+- Tela branca ao abrir o app: o ícone de cadeado usado nas telas trancadas não estava no pacote de ícones embutido. O desenho foi incluído e o app volta a abrir na Despensa.
+
+---
+
 ## 3.1.4 · publicação 1 (b1)
 
 Testes tela por tela. Só a Despensa abre por padrão; as outras telas ficam trancadas até serem liberadas.
