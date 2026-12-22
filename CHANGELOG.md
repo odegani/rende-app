@@ -5,6 +5,78 @@ Publicações da mesma versão: b1, b2… (no `sw.js` e no `versionCode` do Andr
 
 ---
 
+## 3.1.4 · publicação 1 (b1)
+
+Testes tela por tela. Só a Despensa abre por padrão; as outras telas ficam trancadas até serem liberadas.
+
+### Telas em teste
+- Início, Cozinha, Mercado e Casa aparecem com uma película translúcida e cadeado. Os botões dessas telas não respondem enquanto estiverem trancadas.
+- O app abre sempre na Despensa.
+- Na barra de navegação, as telas trancadas mostram um cadeado pequeno. Tocar nelas abre a tela com o aviso de trancada.
+- A Casa fica aberta só na área de desenvolvedor. O resto da Casa (família, notas, aparência e backup) fica trancado até ser liberado.
+- Em Casa › Modo desenvolvedor, ligue o modo e use "Telas liberadas para teste" para liberar cada tela. A liberação vale para toda a família.
+
+### Dados
+- Campo novo: `telasLiberadas` (Início, Cozinha, Mercado e Casa). Backups antigos abrem com tudo trancado, menos a Despensa.
+
+---
+
+## 3.1.3 · publicação 2 (b2)
+
+Rodada R13 do caderno (ajustes do Mercado).
+
+### Carrinho mais solto
+- O círculo sempre marca, no Planejar e no mercado. Não abre mais o campo de preço à força.
+- Item que já foi comprado antes entra com o preço médio dos 90 dias, com a marca "média". O preço digitado aparece em negrito.
+- Item sem histórico entra com o selo "sem preço". Dá para planejar com ele, mas não fechar a compra.
+- No mercado, tocar no preço abre o campo com "Manter a média" ou o valor da prateleira (teclado com vírgula automática e voz).
+- "Marcar todos" marca tudo e avisa quantos entraram sem preço.
+
+### Orçamento e painel
+- Campo "Orçamento" no cartão do topo do Planejar, para cada compra. A previsão avisa quando passa.
+- No mercado, o cartão mostra: no carrinho R$ X de R$ Y de orçamento, quanto sobra ou passou, com barra colorida.
+- O botão "N sem preço" mostra só os itens sem preço. Outro toque, ou "Ver todos", volta à lista inteira.
+- A barra de baixo avisa quantos itens do carrinho estão sem preço. Fechar a compra com eles leva direto a esses itens.
+- Depois de fechar, o orçamento volta a zero para a próxima compra.
+
+### Nota fiscal depois de fechar
+- Depois de "Ler e conferir", aparece "Usar os preços da nota", com a lista do que muda (de → para).
+- Troca as médias e os preços digitados pelos valores reais. A nota da compra, o relatório "Onde mais economizei" e o gasto do mês (se a compra for deste mês) são corrigidos. O estoque não muda. Tem Desfazer.
+
+### Dados
+- Campo novo: `centro_custos.orcamentoCompra`. Backups antigos abrem com orçamento zero.
+
+---
+
+## 3.1.3 · publicação 1 (b1)
+
+Rodada R12 do caderno (Mercado). As fotos das receitas e o envio de fotos para a família passam para a 3.1.4 (Parte B), que ainda depende do código do Worker.
+
+### Preço conferido no mercado
+- O item só entra no carrinho com preço maior que zero. Tocar no círculo de um item sem preço conferido abre "Quanto está na prateleira?".
+- O preço planejado aparece apagado, como sugestão ("R$ 10,90?"). Para valer, toque em "✓ Mesmo preço" ou digite o valor.
+- Teclado só de números, com vírgula automática: 1290 vira 12,90. Vale também no leitor de código de barras e no preço planejado.
+- Microfone ao lado do campo: escuta no mínimo 3 s, para 1,2 s depois que você se cala e no máximo em 8 s. Entende "12,90", "doze e noventa", "vinte e cinco e cinquenta", "doze reais e noventa centavos" e "noventa centavos". O valor entendido já põe o item no carrinho, com aviso e Desfazer.
+- Itens em kg ou g: o preço vale por kg e o app mostra o total (ex.: 1,5 kg × R$ 7,50 = R$ 11,25). Em L ou ml, vale por litro.
+- "Marcar todos" só marca os itens que já têm preço e avisa quantos ficaram de fora.
+
+### Planejar
+- Cada item mostra "Média 90d: R$ X". Item sem preço usa a média como estimativa.
+- O topo mostra "Previsão pela média: R$ X", com o número de itens sem histórico.
+
+### Fechar compra
+- O botão "Fechar compra" abre um resumo: total, nota da compra, as 3 maiores economias e "Confirmar e fechar". Se algum item do carrinho estiver sem preço, o app abre o campo dele.
+- Nota da compra pela média dos 90 dias: Compra ótima (10% ou mais), Boa compra (3% a 10%), Na média (até 3% para mais ou para menos), Acima da média (mais de 3% acima). Sempre com "X% de economia · R$ Y a menos que a média".
+- Itens sem histórico ficam fora da conta, com contagem. Diferenças acima de 60% também ficam fora, porque costumam ser embalagem diferente.
+
+### Casa
+- Novo card "Onde mais economizei" em Compras e notas fiscais, com Este mês · 90 dias e Itens · Grupos. Usa também as notas antigas, comparando cada compra com a média dos 90 dias anteriores a ela.
+
+### Dados
+- Campo novo na lista de compras: `precoConfirmado`. Backups antigos continuam abrindo: item que já estava no carrinho com preço conta como conferido.
+
+---
+
 ## 3.1.2 · publicação 1 (b1) · 11/12/2026
 
 Rodadas R1 a R11 do caderno (Parte A). As fotos das receitas e o envio de fotos para a família ficam para a 3.1.3 (Parte B).
