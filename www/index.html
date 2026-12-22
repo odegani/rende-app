@@ -136,6 +136,14 @@ const COLORS = {
     red: "#B5382A",
 };
 const DEV_MODE_STORAGE = "rende_modo_dev";
+// v3.1.4 b1 · Telas em teste: a Despensa é sempre liberada. As outras começam trancadas e são liberadas em Casa › Modo desenvolvedor
+const TELAS_TESTE = ["inicio", "cozinha", "mercado", "perfis"];
+const TELAS_TESTE_ROTULOS = [
+    { id: "inicio", rotulo: "Início", dica: "Resumo da casa e atalhos" },
+    { id: "cozinha", rotulo: "Cozinha", dica: "Cozinhar, freezer e marmitas" },
+    { id: "mercado", rotulo: "Mercado", dica: "Lista de compras e carrinho" },
+    { id: "perfis", rotulo: "Casa", dica: "Casa inteira (família, notas, aparência e backup)" },
+];
 const TEMA_STORAGE = "rende_tema";
 const STORAGE_KEY = "mercadofamilia_v2_db";
 const AMBIENTES = [
@@ -220,7 +228,7 @@ const CICLO_DIAS_PADRAO = 30;
 const CICLO_DIAS_MIN = 1;
 const CICLO_DIAS_MAX = 90;
 const CICLO_ANTECEDENCIA_DIAS = 5;
-const VERSAO_APP = "3.1.3"; // v3.1.3 publicação 2 (b2) · Mercado: item sem preço pode ir ao carrinho, média vale como preço, orçamento da compra, filtro "sem preço" e preços da nota fiscal. Publicação 1 (b1) · Mercado: preço exigido ao marcar (teclado com vírgula automática e voz), previsão pela média de 90 dias, nota da compra e "Onde mais economizei" na Casa. Antes, v3.1.2 · Esquema da casa: 3 = ideia central · 1 = padrão visual · 2 = UX/UI. Esta versão: Início reorganizado, arraste com Desfazer, grupo "Fogão e gás" na Casa, zonas compactas, ilustrações de pratos e fotos nas telas vazias
+const VERSAO_APP = "3.1.4"; // v3.1.4 publicação 1 (b1) · Telas em teste: só a Despensa abre por padrão; o resto é liberado em Casa › Modo desenvolvedor (vale para a família) // v3.1.3 publicação 2 (b2) · Mercado: item sem preço pode ir ao carrinho, média vale como preço, orçamento da compra, filtro "sem preço" e preços da nota fiscal. Publicação 1 (b1) · Mercado: preço exigido ao marcar (teclado com vírgula automática e voz), previsão pela média de 90 dias, nota da compra e "Onde mais economizei" na Casa. Antes, v3.1.2 · Esquema da casa: 3 = ideia central · 1 = padrão visual · 2 = UX/UI. Esta versão: Início reorganizado, arraste com Desfazer, grupo "Fogão e gás" na Casa, zonas compactas, ilustrações de pratos e fotos nas telas vazias
 const NOME_APP = "Rende.cozinha";
 const NOME_APP_LOGO = "rende.cozinha";
 const FAMILIA_CODIGO_ENTRADA = "3461";
@@ -3005,6 +3013,12 @@ function mensagemErroFamilia(e) {
         return "Muitas tentativas hoje. Tente de novo amanhã.";
     return e.message || "Não deu certo agora. Tente de novo.";
 }
+// v3.1.4 b1: telas liberadas para teste. Backups antigos não têm o campo, então começam tudo trancado
+function normalizarTelasLiberadas(v) {
+    const base = {};
+    TELAS_TESTE.forEach((id) => { base[id] = !!(v && typeof v === "object" && v[id] === true); });
+    return base;
+}
 function normalizeDatabase(raw) {
     const base = createInitialDatabase();
     const db = { ...base, ...(raw || {}) };
@@ -3115,6 +3129,7 @@ function normalizeDatabase(raw) {
         return resto;
     });
     db.cicloCompras = normalizarCicloCompras(raw && raw.cicloCompras);
+    db.telasLiberadas = normalizarTelasLiberadas(raw && raw.telasLiberadas);
     return db;
 }
 const MARCAS_COMUNS = new Set(("bulnez kicaldo camil tio joao prato fino namorado broto legal urbano pilao melitta coracoes santa clara " +
@@ -5059,6 +5074,23 @@ const ESTILO_MARCA = `
 function contadorCurto(n) {
     const v = Number(n) || 0;
     return v > 9 ? "9+" : String(v);
+}
+// v3.1.4 b1 · Película de teste: a tela aparece, mas fica trancada com cadeado. Os botões ficam inertes (não respondem ao toque nem ao teclado)
+function TelaTravada({ travada = false, titulo = "Tela em testes", mensagem = "Esta tela está trancada enquanto o app é testado.", topo = null, onIrCasa = null, children }) {
+    if (!travada)
+        return children;
+    return (react_1.default.createElement("div", { className: "space-y-4" },
+        topo,
+        react_1.default.createElement("div", { className: "relative" },
+            react_1.default.createElement("div", { inert: true, "aria-hidden": "true", className: "opacity-50 pointer-events-none select-none" }, children),
+            react_1.default.createElement("div", { className: "absolute inset-0 z-20 bg-[#F4EFE6]/50 backdrop-blur-[2px] rounded-2xl" },
+                react_1.default.createElement("div", { className: "sticky top-44 mx-auto max-w-sm px-4 pt-6" },
+                    react_1.default.createElement("div", { role: "status", className: "rounded-2xl border border-dashed border-[#C8B9A6] bg-[#FAF7F2] p-5 text-center shadow-md" },
+                        react_1.default.createElement("span", { className: "mx-auto w-12 h-12 rounded-full bg-[#F5E6DF] text-[#A64B2A] flex items-center justify-center" },
+                            react_1.default.createElement(lucide_react_1.Lock, { className: "w-6 h-6", "aria-hidden": "true" })),
+                        react_1.default.createElement("p", { className: "mt-3 font-serif-editorial font-bold text-lg text-[#241D19]" }, titulo),
+                        react_1.default.createElement("p", { className: "mt-1 text-sm text-[#6E6259]" }, mensagem),
+                        onIrCasa && react_1.default.createElement("button", { type: "button", onClick: onIrCasa, className: "mt-4 min-h-[44px] px-4 rounded-xl bg-[#A64B2A] hover:bg-[#85391E] text-[#FAF7F2] font-bold text-sm foco-claro" }, "Ir para Casa")))))));
 }
 function BarraAcaoFixa({ children, dica = "", rotulo = "Ação principal da tela" }) {
     return (react_1.default.createElement("div", { className: "barra-acao-fixa", role: "region", "aria-label": rotulo },
@@ -11687,7 +11719,22 @@ function lerModoDev() {
         return false;
     }
 }
-function SecaoDesenvolvedor({ podeUsar = true, onResetarConta = () => { }, notify = () => { } }) {
+// v3.1.4 b1 · Interruptores das telas em teste (aparecem com o Modo desenvolvedor ligado)
+function ControleTelasTeste({ telasLiberadas = {}, onMudarTela = () => { }, podeUsar = true }) {
+    return (react_1.default.createElement("div", { className: "space-y-3 pt-4 border-t border-[#EFE8DC]" },
+        react_1.default.createElement("p", { className: "text-sm font-bold text-[#241D19]" }, "Telas liberadas para teste"),
+        react_1.default.createElement("p", { className: "text-sm text-[#6E6259]" }, "A Despensa fica sempre liberada. As outras começam trancadas, e cada liberação vale para toda a família."),
+        react_1.default.createElement("ul", { className: "space-y-2" }, TELAS_TESTE_ROTULOS.map((t) => {
+            const on = !!telasLiberadas[t.id];
+            return (react_1.default.createElement("li", { key: t.id, className: "flex items-center justify-between gap-3 rounded-xl border border-dashed border-[#C8B9A6] bg-[#FAF7F2] px-3 py-2.5" },
+                react_1.default.createElement("div", { className: "min-w-0" },
+                    react_1.default.createElement("p", { className: "text-sm font-bold text-[#241D19]" }, t.rotulo),
+                    react_1.default.createElement("p", { className: "text-sm text-[#6E6259]" }, t.dica)),
+                react_1.default.createElement("button", { type: "button", role: "switch", "aria-checked": on, "aria-label": `Liberar ${t.rotulo} para teste`, disabled: !podeUsar, onClick: () => onMudarTela(t.id, !on), className: `foco-claro relative shrink-0 w-12 h-7 rounded-full transition disabled:opacity-50 ${on ? "bg-[#A64B2A]" : "bg-[#DDD2C2]"}` },
+                    react_1.default.createElement("span", { className: `absolute top-0.5 left-0.5 w-6 h-6 rounded-full bg-[#FAF7F2] shadow transition-transform ${on ? "translate-x-5" : ""}` }))));
+        }))));
+}
+function SecaoDesenvolvedor({ podeUsar = true, onResetarConta = () => { }, notify = () => { }, telasLiberadas = {}, onMudarTela = () => { } }) {
     const [ativo, setAtivo] = (0, react_1.useState)(() => lerModoDev());
     const [confirmandoReset, setConfirmandoReset] = (0, react_1.useState)(false);
     const alternarDev = () => {
@@ -11721,6 +11768,7 @@ function SecaoDesenvolvedor({ podeUsar = true, onResetarConta = () => { }, notif
                     react_1.default.createElement(lucide_react_1.Trash2, { className: "w-4 h-4" }),
                     " Resetar conta")),
             react_1.default.createElement("p", { className: "text-sm text-[#6E6259]" }, "Os pr\u00F3ximos bot\u00F5es de desenvolvimento entram nesta \u00E1rea."))),
+        mostrarFerramentas && react_1.default.createElement(ControleTelasTeste, { telasLiberadas: telasLiberadas, onMudarTela: onMudarTela, podeUsar: podeUsar }),
         react_1.default.createElement(Modal, { open: confirmandoReset, onClose: () => setConfirmandoReset(false), title: "Resetar a conta?", subtitle: "Isso apaga tudo neste aparelho e n\u00E3o d\u00E1 para desfazer.", maxWidth: "max-w-md" },
             react_1.default.createElement("div", { className: "space-y-4" },
                 react_1.default.createElement("ul", { className: "text-sm text-[#241D19] space-y-1 list-disc pl-5" },
@@ -11737,7 +11785,7 @@ function SecaoDesenvolvedor({ podeUsar = true, onResetarConta = () => { }, notif
                             onResetarConta();
                         }, className: "px-4 py-2.5 rounded-xl bg-[#B5382A] text-white text-sm font-bold" }, "Sim, apagar tudo"))))));
 }
-function PerfisDadosTab({ onResetarConta = () => { }, familia = null, statusSync = { estado: "parado", em: null, erro: "" }, onConectarFamilia = () => { }, onSincronizarFamilia = () => { }, onConvidarMembro = () => { }, onSairFamilia = () => { }, perfis, setPerfis, perfilAtivoId, onExportDatabaseJson, onImportDatabaseJson, onResetBaseV2, notify, usuarioAtivo = null, permissoes = { familia: true, backup: true, lembretes: true }, lembretes = [], onLembretes = () => { }, compras = [], estoque = [], gasBotijao = null, setGasBotijao = () => { }, gasTipo = "botijao", podeGastosGas = true, setCompras, setEstoque, setCentroCustos, onCicloCompras = () => { }, temaPref = "sistema", onTemaPref = () => { }, grupoInicial = null, cicloCompras = null, onMudarFrequencia = () => { }, podeGastos = true, }) {
+function PerfisDadosTab({ onResetarConta = () => { }, familia = null, statusSync = { estado: "parado", em: null, erro: "" }, onConectarFamilia = () => { }, onSincronizarFamilia = () => { }, onConvidarMembro = () => { }, onSairFamilia = () => { }, perfis, setPerfis, perfilAtivoId, onExportDatabaseJson, onImportDatabaseJson, onResetBaseV2, notify, usuarioAtivo = null, permissoes = { familia: true, backup: true, lembretes: true }, lembretes = [], onLembretes = () => { }, compras = [], estoque = [], gasBotijao = null, setGasBotijao = () => { }, gasTipo = "botijao", podeGastosGas = true, setCompras, setEstoque, setCentroCustos, onCicloCompras = () => { }, temaPref = "sistema", onTemaPref = () => { }, grupoInicial = null, cicloCompras = null, onMudarFrequencia = () => { }, podeGastos = true, ocultarDev = false, }) {
     // v3.1.2 · R3: atalho do Início para o gás abre o grupo e rola até ele
     (0, react_1.useEffect)(() => {
         if (grupoInicial !== "gas")
@@ -12086,7 +12134,7 @@ function PerfisDadosTab({ onResetarConta = () => { }, familia = null, statusSync
                         react_1.default.createElement("p", { className: "text-sm text-[#6E6259]" }, "Os dados ficam guardados neste aparelho. Para levar para outro celular ou computador, use a c\u00F3pia de seguran\u00E7a.")),
                 react_1.default.createElement(SecaoRecolhivel, { sub: true, icone: lucide_react_1.Key, titulo: "Chave da IA" },
                     react_1.default.createElement(CardChaveIA, { notify: notify })),
-                react_1.default.createElement(SecaoRecolhivel, { sub: true, icone: lucide_react_1.Code, titulo: "Modo desenvolvedor" },
+                !ocultarDev && react_1.default.createElement(SecaoRecolhivel, { sub: true, icone: lucide_react_1.Code, titulo: "Modo desenvolvedor" },
                     react_1.default.createElement(SecaoDesenvolvedor, { podeUsar: permissoes.backup !== false, onResetarConta: onResetarConta, notify: notify }))),
             react_1.default.createElement(ZonaDeCuidado, { podeUsar: permissoes.backup !== false, onResetarConta: onResetarConta, onExportar: onExportDatabaseJson, onResetBaseV2: onResetBaseV2, notify: notify })),
         react_1.default.createElement(Modal, { open: !!moradorForm, onClose: () => setMoradorForm(null), title: moradorForm && moradorForm.id ? "Editar morador" : "Novo morador", subtitle: "O Rende.cozinha descobre sozinho se \u00E9 adulto, crian\u00E7a, beb\u00EA ou idoso pela idade.", maxWidth: "max-w-md" }, moradorForm && (react_1.default.createElement("form", { onSubmit: salvarMorador, className: "space-y-4" },
@@ -12309,7 +12357,7 @@ function temaDoSistema() {
     return typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "escuro" : "claro";
 }
 function App() {
-    const [activeTab, setActiveTab] = (0, react_1.useState)("inicio");
+    const [activeTab, setActiveTab] = (0, react_1.useState)("despensa");
     const [temaPref, setTemaPref] = (0, react_1.useState)(temaPrefInicial);
     const [temaSistema, setTemaSistema] = (0, react_1.useState)(temaDoSistema);
     (0, react_1.useEffect)(() => {
@@ -12388,6 +12436,13 @@ function App() {
     });
     const remotoAplicadoRef = (0, react_1.useRef)(false);
     const setDb = (up) => setDbBruto((prev) => carimbarBancoSync(prev, typeof up === "function" ? up(prev) : up));
+    // v3.1.4 b1: a Despensa é sempre liberada; as outras telas seguem o que está em Casa › Modo desenvolvedor
+    const telaLiberada = (id) => id === "despensa" || !!(db.telasLiberadas && db.telasLiberadas[id]);
+    const mudarTelaLiberada = (id, valor) => {
+        setDb((prev) => ({ ...prev, telasLiberadas: { ...normalizarTelasLiberadas(prev.telasLiberadas), [id]: !!valor } }));
+        const rotulo = TELAS_TESTE_ROTULOS.find((t) => t.id === id);
+        notify(`${rotulo ? rotulo.rotulo : id} ${valor ? "liberada" : "trancada"} para teste.`);
+    };
     const aplicarRemoto = (fn) => {
         remotoAplicadoRef.current = true;
         setDbBruto(fn);
@@ -13089,6 +13144,7 @@ function App() {
                             react_1.default.createElement("span", { className: isActive ? "icone-ativo" : "", "aria-hidden": "true" },
                                 react_1.default.createElement(IconeArte, { nome: t.arte, className: "w-5 h-5 shrink-0" })),
                             react_1.default.createElement("span", null, t.short),
+                            !telaLiberada(t.id) && react_1.default.createElement(lucide_react_1.Lock, { className: "w-4 h-4 opacity-70", "aria-hidden": "true" }),
                             contador > 0 && (react_1.default.createElement("span", { "aria-hidden": "true", className: `min-w-[22px] px-1.5 rounded-full text-sm font-bold ${t.id === "despensa" ? "bg-[#C97A2B] text-[#241D19]" : "bg-[#465942] text-[#FAF7F2]"}` }, contadorCurto(contador)))));
                     })))),
             react_1.default.createElement("nav", { "aria-label": "Se\u00E7\u00F5es do app", className: "sm:hidden fixed bottom-0 inset-x-0 z-40 bg-[#FAF7F2]/95 backdrop-blur-xs border-t border-dashed border-[#C8B9A6] nav-aba-movel" },
@@ -13109,10 +13165,11 @@ function App() {
                         react_1.default.createElement("span", { "aria-hidden": "true", className: `w-14 h-8 rounded-full flex items-center justify-center transition-colors ${isActive ? "bg-[#F5E6DF] icone-ativo" : ""}` },
                             react_1.default.createElement(IconeArte, { nome: t.arte, className: "w-[22px] h-[22px]" })),
                         react_1.default.createElement("span", { "aria-hidden": "true", className: `text-sm leading-tight ${isActive ? "text-[#A64B2A] font-bold" : "text-[#6E6259] font-semibold"}` }, t.short),
+                        !telaLiberada(t.id) && react_1.default.createElement("span", { "aria-hidden": "true", className: "absolute top-0.5 left-[12%] text-[#6E6259]" }, react_1.default.createElement(lucide_react_1.Lock, { className: "w-3.5 h-3.5" })),
                         contador > 0 && (react_1.default.createElement("span", { "aria-hidden": "true", className: `absolute top-0.5 right-[12%] min-w-[22px] px-1 rounded-full text-sm leading-5 font-bold border-2 border-[#FAF7F2] ${t.id === "despensa" ? "bg-[#C97A2B] text-[#241D19]" : "bg-[#465942] text-[#FAF7F2]"}` }, contadorCurto(contador)))));
                 }))),
             react_1.default.createElement("main", { key: activeTab, className: "max-w-6xl mx-auto px-3 sm:px-4 pt-4 sm:pt-6 aba-surgir" },
-                activeTab === "inicio" && (react_1.default.createElement(InicioTab, { perfilAtivo: perfilAtivo, estoque: db.estoque, marmitas: db.marmitas, receitas: db.receitas, centroCustos: db.centro_custos, gasBotijao: db.gasBotijao, setGasBotijao: setGasBotijao, notify: notify, analiseIA: db.analiseIA, onRunAudit: handleRunAudit, loadingAudit: loadingAudit, onConsumeQuick: handleConsumeQuick, listaCompras: db.listaCompras, compras: db.compras, podeGastos: permsAtivas.notas, podeConferir: permsAtivas.conferir, onConfirmarConsumo: handleConfirmarConsumo, setEstoque: setEstoque, onAddToMarket: handleAddToMarket, podeDespensa: permsAtivas.despensa, onNavigateToCook: handleNavigateToCook, onRegisterMissingItem: handleRegisterMissingItem, onAddAllRupturaToMarket: handleAddAllRupturaToMarket, onGoToTab: (tab, filter = "todos", ambiente = "Todos") => {
+                activeTab === "inicio" && (react_1.default.createElement(TelaTravada, { travada: !telaLiberada("inicio"), titulo: "Início em testes", mensagem: "Para liberar, vá em Casa › Modo desenvolvedor e ligue esta tela.", onIrCasa: () => setActiveTab("perfis") }, react_1.default.createElement(InicioTab, { perfilAtivo: perfilAtivo, estoque: db.estoque, marmitas: db.marmitas, receitas: db.receitas, centroCustos: db.centro_custos, gasBotijao: db.gasBotijao, setGasBotijao: setGasBotijao, notify: notify, analiseIA: db.analiseIA, onRunAudit: handleRunAudit, loadingAudit: loadingAudit, onConsumeQuick: handleConsumeQuick, listaCompras: db.listaCompras, compras: db.compras, podeGastos: permsAtivas.notas, podeConferir: permsAtivas.conferir, onConfirmarConsumo: handleConfirmarConsumo, setEstoque: setEstoque, onAddToMarket: handleAddToMarket, podeDespensa: permsAtivas.despensa, onNavigateToCook: handleNavigateToCook, onRegisterMissingItem: handleRegisterMissingItem, onAddAllRupturaToMarket: handleAddAllRupturaToMarket, onGoToTab: (tab, filter = "todos", ambiente = "Todos") => {
                         setDespensaFilter(tab === "despensa" ? filter : "todos");
                         setDespensaAmbiente(tab === "despensa" ? ambiente : "Todos");
                         if (tab === "cozinha")
@@ -13124,13 +13181,13 @@ function App() {
                         }
                         catch {
                         }
-                    }, paresDistintos: db.paresDistintos || [], onUnificarDuplicata: handleUnificarDuplicata, onMarcarDiferentes: handleMarcarDiferentes, cicloCompras: db.cicloCompras, onMudarFrequencia: handleMudarFrequencia, onEsvaziarComDesfazer: handleEsvaziarComDesfazer })),
+                    }, paresDistintos: db.paresDistintos || [], onUnificarDuplicata: handleUnificarDuplicata, onMarcarDiferentes: handleMarcarDiferentes, cicloCompras: db.cicloCompras, onMudarFrequencia: handleMudarFrequencia, onEsvaziarComDesfazer: handleEsvaziarComDesfazer }))),
                 activeTab === "despensa" && (react_1.default.createElement(DespensaVozTab, { estoque: db.estoque, setEstoque: setEstoque, compras: db.compras, cicloCompras: db.cicloCompras, onEsvaziarComDesfazer: handleEsvaziarComDesfazer, initialFilter: despensaFilter, initialAmbiente: despensaAmbiente, podeDespensa: permsAtivas.despensa, onAddToMarket: handleAddToMarket, notify: notify, paresDistintos: db.paresDistintos || [], onUnificarDuplicata: handleUnificarDuplicata, onMarcarDiferentes: handleMarcarDiferentes })),
-                activeTab === "cozinha" && (react_1.default.createElement(CozinhaMarmitasTab, { estoque: db.estoque, setEstoque: setEstoque, marmitas: db.marmitas, setMarmitas: setMarmitas, receitas: db.receitas, setReceitas: setReceitas, focusItem: cookFocusItem, focusRecipeId: cookFocusRecipeId, onFocusConsumed: () => setCookFocusRecipeId(null), podeCozinhar: permsAtivas.cozinha, pessoas: pessoasDaCasa(perfilAtivo), onAdicionarFaltantes: handleAddManyToMarket, favoritas: db.receitasFavoritas || [], setFavoritas: setReceitasFavoritas, restricoes: perfilAtivo.restricoesAlimentares || [], foco: resumoFocoDoMes(perfilAtivo), objetivos: validarObjetivos(perfilAtivo.objetivosMes), notify: notify, abaInicial: cozinhaAba, onTrocarAba: setCozinhaAba })),
-                activeTab === "mercado" && (react_1.default.createElement(MercadoScannerTab, { listaCompras: db.listaCompras, setListaCompras: setListaCompras, estoque: db.estoque, setEstoque: setEstoque, setCompras: setCompras, setCentroCustos: setCentroCustos, notify: notify, compras: db.compras, centroCustos: db.centro_custos, podeCompras: permsAtivas.compras, onCicloCompras: aplicarCicloCompras, podeNotas: permsAtivas.notas })),
-                activeTab === "perfis" && (react_1.default.createElement(PerfisDadosTab, { temaPref: temaPref, onTemaPref: escolherTema, grupoInicial: casaGrupo, cicloCompras: db.cicloCompras, onMudarFrequencia: handleMudarFrequencia, podeGastos: permsAtivas.notas !== false, onResetarConta: handleResetarConta, familia: familiaLocal, statusSync: statusSync, onConectarFamilia: handleConectarFamilia, onSincronizarFamilia: () => (familiaLocal ? enviarFamilia() : notify("Conecte a família primeiro.")), onConvidarMembro: handleConvidarMembro, onSairFamilia: handleSairFamilia, perfis: db.perfis, setPerfis: setPerfis, perfilAtivoId: db.perfilAtivoId, onCicloCompras: aplicarCicloCompras, onExportDatabaseJson: handleExportDatabaseJson, onImportDatabaseJson: handleImportDatabaseJson, onResetBaseV2: handleResetBaseV2, notify: notify, usuarioAtivo: usuarioAtivo, permissoes: permsAtivas, compras: db.compras, estoque: db.estoque, setCompras: setCompras, gasBotijao: gasDaCasa(perfilAtivo) ? db.gasBotijao : null, setGasBotijao: setGasBotijao, gasTipo: gasDaCasa(perfilAtivo) || "botijao", podeGastosGas: permsAtivas.notas, setEstoque: setEstoque, setCentroCustos: setCentroCustos, lembretes: db.lembretes, onLembretes: (lista) => permsAtivas.lembretes
+                activeTab === "cozinha" && (react_1.default.createElement(TelaTravada, { travada: !telaLiberada("cozinha"), titulo: "Cozinha em testes", mensagem: "Para liberar, vá em Casa › Modo desenvolvedor e ligue esta tela.", onIrCasa: () => setActiveTab("perfis") }, react_1.default.createElement(CozinhaMarmitasTab, { estoque: db.estoque, setEstoque: setEstoque, marmitas: db.marmitas, setMarmitas: setMarmitas, receitas: db.receitas, setReceitas: setReceitas, focusItem: cookFocusItem, focusRecipeId: cookFocusRecipeId, onFocusConsumed: () => setCookFocusRecipeId(null), podeCozinhar: permsAtivas.cozinha, pessoas: pessoasDaCasa(perfilAtivo), onAdicionarFaltantes: handleAddManyToMarket, favoritas: db.receitasFavoritas || [], setFavoritas: setReceitasFavoritas, restricoes: perfilAtivo.restricoesAlimentares || [], foco: resumoFocoDoMes(perfilAtivo), objetivos: validarObjetivos(perfilAtivo.objetivosMes), notify: notify, abaInicial: cozinhaAba, onTrocarAba: setCozinhaAba }))),
+                activeTab === "mercado" && (react_1.default.createElement(TelaTravada, { travada: !telaLiberada("mercado"), titulo: "Mercado em testes", mensagem: "Para liberar, vá em Casa › Modo desenvolvedor e ligue esta tela.", onIrCasa: () => setActiveTab("perfis") }, react_1.default.createElement(MercadoScannerTab, { listaCompras: db.listaCompras, setListaCompras: setListaCompras, estoque: db.estoque, setEstoque: setEstoque, setCompras: setCompras, setCentroCustos: setCentroCustos, notify: notify, compras: db.compras, centroCustos: db.centro_custos, podeCompras: permsAtivas.compras, onCicloCompras: aplicarCicloCompras, podeNotas: permsAtivas.notas }))),
+                activeTab === "perfis" && (react_1.default.createElement(TelaTravada, { travada: !telaLiberada("perfis"), titulo: "Casa em testes", mensagem: "Só a área de desenvolvedor fica aberta. Para liberar o resto da Casa, ligue 'Casa' em Modo desenvolvedor.", topo: react_1.default.createElement("div", { className: "rounded-2xl border border-dashed border-[#C8B9A6] bg-[#FAF7F2] p-4 space-y-3" }, react_1.default.createElement("p", { className: "font-serif-editorial text-lg font-bold text-[#241D19]" }, "Área de desenvolvedor"), react_1.default.createElement(SecaoDesenvolvedor, { podeUsar: permsAtivas.backup !== false, onResetarConta: handleResetarConta, notify: notify, telasLiberadas: db.telasLiberadas, onMudarTela: mudarTelaLiberada })) }, react_1.default.createElement(PerfisDadosTab, { ocultarDev: !telaLiberada("perfis"), temaPref: temaPref, onTemaPref: escolherTema, grupoInicial: casaGrupo, cicloCompras: db.cicloCompras, onMudarFrequencia: handleMudarFrequencia, podeGastos: permsAtivas.notas !== false, onResetarConta: handleResetarConta, familia: familiaLocal, statusSync: statusSync, onConectarFamilia: handleConectarFamilia, onSincronizarFamilia: () => (familiaLocal ? enviarFamilia() : notify("Conecte a família primeiro.")), onConvidarMembro: handleConvidarMembro, onSairFamilia: handleSairFamilia, perfis: db.perfis, setPerfis: setPerfis, perfilAtivoId: db.perfilAtivoId, onCicloCompras: aplicarCicloCompras, onExportDatabaseJson: handleExportDatabaseJson, onImportDatabaseJson: handleImportDatabaseJson, onResetBaseV2: handleResetBaseV2, notify: notify, usuarioAtivo: usuarioAtivo, permissoes: permsAtivas, compras: db.compras, estoque: db.estoque, setCompras: setCompras, gasBotijao: gasDaCasa(perfilAtivo) ? db.gasBotijao : null, setGasBotijao: setGasBotijao, gasTipo: gasDaCasa(perfilAtivo) || "botijao", podeGastosGas: permsAtivas.notas, setEstoque: setEstoque, setCentroCustos: setCentroCustos, lembretes: db.lembretes, onLembretes: (lista) => permsAtivas.lembretes
                         ? setDb((p) => ({ ...p, lembretes: lista }))
-                        : notify(msgSemPermissao("lembretes")) }))))));
+                        : notify(msgSemPermissao("lembretes")) })))))));
 }
 };var Rc=On("app").default;if(typeof globalThis!="undefined"&&(globalThis.__RENDE_APP=Rc),typeof document!="undefined"&&document.getElementById&&document.getElementById("root")){var yf=On("react");On("react-dom-client").createRoot(document.getElementById("root")).render(yf.createElement(Rc))}})();
 
