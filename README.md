@@ -1,4 +1,4 @@
-# rende.cozinha · v3.1.4 (publicação 2)
+# rende.cozinha · v3.1.4 (publicação 3)
 
 App da casa: despensa, cozinha e freezer, lista de mercado, notas fiscais e gás, com a família conectada. Tudo roda num arquivo só (`index.html`).
 
@@ -7,20 +7,19 @@ App da casa: despensa, cozinha e freezer, lista de mercado, notas fiscais e gás
 | Arquivo | Para que serve |
 |---|---|
 | `index.html` | O app inteiro |
-| `sw.js` | Deixa o app funcionar sem internet e avisa o celular que saiu versão nova (`rende-v3.1.4-b2`) |
+| `sw.js` | Deixa o app funcionar sem internet e avisa o celular que saiu versão nova (`rende-v3.1.4-b3`) |
 | `manifest.webmanifest` | Nome, cores e ícone quando o app é instalado na tela inicial |
 | `icons/icon-192.png` e `icons/icon-512.png` | Ícones do app instalado |
-| `imagens/` | Fotos das telas vazias, das Novidades e do parabéns. Vem só com o `LEIA-ME.md`: baixe as 6 fotos pelos links e salve aqui com os nomes indicados |
+| `imagens/` | Fotos das telas vazias, das Novidades e do parabéns. Vem só com o `LEIA-ME.md`. As fotos são opcionais: sem elas, o app mostra ilustrações |
 | `package.json` | Número da versão para o empacotamento Android (Capacitor) |
 | `.nojekyll` | Diz ao GitHub Pages para publicar os arquivos como estão |
 | `CHANGELOG.md` | O que mudou em cada versão |
-| `docs/` | Mega prompt da revisão visual e de UX (R1 a R10), atualizado |
 
 ## Publicar no GitHub Pages
 
 1. Abra o repositório no GitHub.
 2. Toque em **Add file › Upload files**.
-3. Arraste **o conteúdo** desta pasta (os arquivos e as pastas `icons`, `imagens` e `docs`), e não a pasta `rende-app` inteira.
+3. Arraste **o conteúdo** desta pasta (os arquivos e as pastas `icons` e `imagens`), e não a pasta `rende-app` inteira.
    - Se o seu repositório já tem `manifest.webmanifest` e `icons/` próprios, pode manter os seus. É só não enviar esses dois.
    - O `.nojekyll` às vezes fica escondido no computador. Se ficar de fora, não tem problema.
 4. Toque em **Commit changes**.
@@ -47,7 +46,7 @@ O app Android leva uma cópia do `index.html` dentro do APK. **Se você não ger
 3. Rode `npx cap copy android` (copia os arquivos web para dentro do projeto Android).
 4. Em `android/app/build.gradle`, ajuste:
    - `versionName "3.1.4"`
-   - `versionCode 301042`: precisa ser maior que o da publicação anterior. Regra em `docs/`, seção 2.2.
+   - `versionCode 301043`: precisa ser maior que o da publicação anterior. Regra em `docs/`, seção 2.2.
 5. Gere o APK ou o AAB pelo Android Studio.
 
 ## Versão
@@ -57,4 +56,4 @@ Correção ou ajuste que não muda o número ganha uma nova **publicação** (b2
 
 ## Fotos (pasta `imagens/`)
 
-As fotos são do Unsplash e podem ser usadas de graça, sem pedir licença. O app mostra o crédito do autor por cima de cada foto. Se faltar algum arquivo, aparece uma ilustração no lugar e nada quebra. A lista com os links está em `imagens/LEIA-ME.md`.
+As fotos são do Unsplash e podem ser usadas de graça, sem pedir licença. O app mostra o crédito do autor por cima de cada foto. Se faltar algum arquivo, aparece uma ilustração no lugar e nada quebra. Os nomes dos arquivos estão em `imagens/LEIA-ME.md`.

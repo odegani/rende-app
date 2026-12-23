@@ -5,6 +5,15 @@ Publicações da mesma versão: b1, b2… (no `sw.js` e no `versionCode` do Andr
 
 ---
 
+## 3.1.4 · publicação 3 (b3)
+
+### Publicação
+- Entraram na pasta o `manifest.webmanifest` e os ícones `icons/icon-192.png` e `icons/icon-512.png`, que o app procurava e não existiam no repositório.
+- `sw.js`: a instalação para uso sem internet não falha mais se algum arquivo opcional faltar (só o `index.html` é obrigatório).
+- Pasta `imagens/` com o `LEIA-ME.md` (fotos opcionais).
+
+---
+
 ## 3.1.4 · publicação 2 (b2)
 
 ### Correção
