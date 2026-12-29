@@ -5,6 +5,17 @@ Publicações da mesma versão: b1, b2… (no `sw.js` e no `versionCode` do Andr
 
 ---
 
+## 3.1.4 · publicação 4 (b4)
+
+### Publicação
+- Repositório renomeado de `rende-app` para `rende.cozinha`. O site passa a ser `https://odegani.github.io/rende.cozinha/`.
+- `index.html`: endereço público do app (usado no compartilhamento) atualizado para o novo site.
+- `sw.js`: `rende-v3.1.4-b4`. O comportamento do app não mudou.
+- `package.json`: nome do pacote `rende-cozinha` (antes `rende-android`). Versão 3.1.4 mantida.
+- README atualizado com o novo nome e o `versionCode` 301044 para o Android.
+
+---
+
 ## 3.1.4 · publicação 3 (b3)
 
 ### Publicação
