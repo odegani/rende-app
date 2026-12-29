@@ -1,5 +1,5 @@
 // Rende! — service worker (PWA offline). Mude CACHE_VERSAO a cada release para atualizar quem já instalou.
-const CACHE_VERSAO = 'rende-v3.1.4-b3'; // 3.1.4, publicação 3 (manifest e ícones na pasta; instalação offline tolerante a arquivo faltando). Mude a cada publicação: -b2, -b3…
+const CACHE_VERSAO = 'rende-v3.1.4-b4'; // 3.1.4, publicação 4 (repositório renomeado para rende.cozinha). Mude a cada publicação: -b3, -b4…
 const CASCA = ['./', './index.html', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 // v3.1.2 · Fotos das telas vazias: guardadas se existirem. Se alguma faltar na pasta imagens/, a instalação continua (o app mostra uma ilustração no lugar)
 const FOTOS = ['vazia-despensa.jpg', 'vazia-freezer.jpg', 'vazia-lista.jpg', 'vazia-receitas.jpg', 'novidades.jpg', 'parabens.jpg'].map((f) => './imagens/' + f);
