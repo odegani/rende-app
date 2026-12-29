@@ -19,7 +19,7 @@ App da casa: despensa, cozinha e freezer, lista de mercado, notas fiscais e gás
 
 1. Abra o repositório no GitHub.
 2. Toque em **Add file › Upload files**.
-3. Arraste **o conteúdo** desta pasta (os arquivos e as pastas `icons` e `imagens`), e não a pasta `rende-app` inteira.
+3. Arraste **o conteúdo** desta pasta (os arquivos e as pastas `icons` e `imagens`), e não a pasta `rende.cozinha` inteira.
    - Se o seu repositório já tem `manifest.webmanifest` e `icons/` próprios, pode manter os seus. É só não enviar esses dois.
    - O `.nojekyll` às vezes fica escondido no computador. Se ficar de fora, não tem problema.
 4. Toque em **Commit changes**.
